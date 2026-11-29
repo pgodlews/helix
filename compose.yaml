@@ -1,0 +1,21 @@
+# docker compose up -d      then open http://127.0.0.1:8080
+# The first start downloads about 2.4 GB and builds the tiles; follow it with
+# "docker compose logs -f". The data stays in the helix-data volume.
+services:
+  helix:
+    build: .
+    image: helix
+    ports:
+      # Local only. Use "8080:8080" to serve your network.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - helix-data:/data
+    environment:
+      # Options for the first-start data setup, as for tools/setup.sh:
+      #   --builds GRCh38     one build only (GRCh37 is what 23andMe and AncestryDNA files use)
+      #   --no-reference      skip the two 830 MB sequence files and read sequence from UCSC
+      SETUP_ARGS: ""
+    restart: unless-stopped
+
+volumes:
+  helix-data:

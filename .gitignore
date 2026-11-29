@@ -1,0 +1,9 @@
+node_modules/
+dist/
+# Downloaded sources and built tiles. Nothing here is committed: tools/setup.sh fetches it all.
+data/
+public/data
+.DS_Store
+*.local
+# Local editor and agent settings.
+.claude/

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Helix</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="vignette"></div>
+
+    <header id="top">
+      <div class="brand">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+          <path d="M6 2c0 6 12 6 12 12s-12 4-12 8" fill="none" stroke="#35e0d0" stroke-width="2" stroke-linecap="round" />
+          <path d="M18 2c0 6-12 6-12 12s12 4 12 8" fill="none" stroke="#b58bff" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <div>
+          <b>Helix</b>
+          <small id="build"></small>
+        </div>
+      </div>
+      <div id="locus">
+        <div id="locus-main"></div>
+        <div id="locus-sub"></div>
+      </div>
+      <form id="search" autocomplete="off">
+        <input id="q" type="search" placeholder="Gene or position: BRCA2, chr7:117,559,590" spellcheck="false" />
+        <ul id="suggest" hidden></ul>
+      </form>
+    </header>
+
+    <aside id="filters" class="panel"></aside>
+    <aside id="findings" class="panel"></aside>
+    <div id="card" class="panel" hidden></div>
+    <div id="tip" hidden></div>
+    <div id="caption" hidden></div>
+
+    <footer id="bottom">
+      <div id="legend"></div>
+      <canvas id="minimap"></canvas>
+    </footer>
+
+    <div id="watermark"></div>
+    <div id="boot"><div class="spinner"></div><span id="boot-text">Unwinding the genome…</span></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

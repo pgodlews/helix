@@ -1,0 +1,8 @@
+.git
+.claude
+node_modules
+dist
+data
+public/data
+*.local
+.DS_Store

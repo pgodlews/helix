@@ -1,0 +1,27 @@
+{
+  "name": "helix",
+  "version": "0.1.0",
+  "description": "DNA visualisation tool: scroll and zoom through a human genome as one WebGPU double helix, with ClinVar laid over it. Self-hosted; your genome file never leaves the browser.",
+  "license": "MIT",
+  "author": "Piotr Godlewski",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "tools/setup.sh",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "start": "node tools/serve.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gmod/cram": "^14.5.0",
+    "fflate": "^0.8.3",
+    "generic-filehandle2": "^2.5.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
