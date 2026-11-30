@@ -587,6 +587,17 @@ body {
   padding: 8px;
 }
 
+.note.caution {
+  color: var(--ink);
+  border-left: 2px solid var(--star);
+  padding-left: 8px;
+}
+
+.gate a {
+  color: var(--link);
+  text-decoration: none;
+}
+
 .gate p {
   margin: 6px 0;
   color: var(--dim);

@@ -108,3 +108,56 @@ export function summaryText(hits: number, checked: number, unchecked: string[]):
   if (!checked) return `${missing}, so whether any of these variants match ClinVar is unknown.`;
   return `No variants on the other chromosomes match ${notable}. ${missing}, so matches there are unknown.`;
 }
+
+// ---- genotyping-chip files (23andMe, AncestryDNA and the like) ---------------------------
+//
+// A chip reads a fixed list of positions and reports a genotype with no depth or quality. It
+// is right about common variants and often wrong about rare ones, which is where most
+// pathogenic records are. So a chip match is always called unconfirmed, "no match" is never
+// said without how little was tested, and pathogenic matches need a second, separate consent.
+
+/** Where the reliability figures come from; linked from the page. */
+export const CHIP_STUDY = 'https://www.bmj.com/content/372/bmj.n214';
+
+/** What the panel says about a chip file as a source, whatever it matched. */
+export function chipNote(sites: number): string {
+  return `This is genotyping-chip data, not a sequenced genome. The chip read ${sites.toLocaleString('en-US')} preselected `
+    + 'positions and reports a genotype for each with no read depth or quality behind it, so this page cannot show how '
+    + 'well any call is supported. Chips are reliable for common variants and often wrong for rare ones. '
+    + 'Every match below is unconfirmed.';
+}
+
+/** The second consent, before pathogenic and likely pathogenic matches from a chip are shown. */
+export const CHIP_GATE = [
+  'Rare disease-linked variants are where chips are least accurate. In a study of about 50,000 people, only 16% of '
+    + 'chip calls for the rarest variants were confirmed by sequencing, while common variants were over 99% right.',
+  'A match shown here is more likely to be a chip error than a real finding, and it can be alarming. '
+    + 'Only a clinical test can confirm or rule it out.',
+];
+
+/** How much of ClinVar a chip file could have matched at all. */
+export interface ChipCover {
+  /** Pathogenic and likely pathogenic single-base records at positions the chip read. */
+  tested: number;
+  /** All pathogenic and likely pathogenic records in ClinVar. */
+  total: number;
+}
+
+/** The line that replaces "no variants match" for a chip file: what was and was not tested. */
+export function chipSummary(cover: ChipCover): string {
+  const n = (x: number) => x.toLocaleString('en-US');
+  const share = cover.total ? (100 * cover.tested) / cover.total : 0;
+  const pct = share >= 10 ? Math.round(share).toString() : share >= 0.1 ? share.toFixed(1) : 'under 0.1';
+  return `This file could be checked against ${n(cover.tested)} of ClinVar's ${n(cover.total)} pathogenic and likely `
+    + `pathogenic records (${pct}%): single-base changes at positions the chip read. The rest, including every `
+    + 'insertion and deletion, were not tested, so no match here does not mean no variant.';
+}
+
+/** The tag on a ClinVar record the loaded file also has. */
+export function carriedText(zygosity: string, kind: 'genome' | 'sites' | 'chip'): string {
+  if (kind === 'sites') return 'Listed in this file';
+  return `In this genome · ${zygosity}${kind === 'chip' ? ' · chip call, not confirmed' : ''}`;
+}
+
+/** Pathogenic and likely pathogenic: the classes a chip file keeps behind its second consent. */
+export const isSerious = (cls: number) => cls === 0 || cls === 1;

@@ -108,6 +108,13 @@ export interface SampleSource {
   readonly local?: boolean;
   /** Local genomes keep their ClinVar classifications hidden until the visitor asks. */
   revealed?: boolean;
+  /**
+   * Genotyping-chip files (23andMe, AncestryDNA): positions read, and how much of ClinVar's
+   * pathogenic records that covers. Their pathogenic and likely pathogenic matches stay hidden
+   * after the reveal until the visitor asks a second time (`seriousRevealed`).
+   */
+  readonly chip?: { sites: number; tested: number; total: number };
+  seriousRevealed?: boolean;
   /** Array files: the genotype read at a position, or null where the chip has no probe. */
   genotype?(chrom: Chrom, pos: number): string | null;
   /** A VCF with no sample column: it lists alleles but says nothing about anyone carrying them. */

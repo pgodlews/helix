@@ -175,6 +175,21 @@ The MIT licence below covers this code, not the data it downloads.
 - While a personal file is open the page is watermarked "not for public release", so that a
   screenshot or recording carries the notice. It can be switched off in the panel.
 
+### Chip files (23andMe, AncestryDNA)
+
+A genotyping chip is not a sequenced genome. It reads a fixed list of positions, a small share
+of what ClinVar covers, and gives a genotype with no read depth or quality behind it. Chips are
+right about common variants and often wrong about rare ones: in UK Biobank, only 16% of chip
+calls for the rarest variants were confirmed by sequencing, against over 99% for common ones
+([Weedon et al., BMJ 2021](https://www.bmj.com/content/372/bmj.n214)). So for these files Helix:
+
+- says so in the panel, and marks every match "chip call, not confirmed";
+- never says "no variants match", but how many of ClinVar's pathogenic records the file could
+  be checked against at all (single-base changes at positions the chip read; insertions and
+  deletions cannot be shown);
+- keeps pathogenic and likely pathogenic matches hidden behind a second step of their own, after
+  the first one that shows drug-response, risk and conflicting matches.
+
 ## URL controls
 
 | | |

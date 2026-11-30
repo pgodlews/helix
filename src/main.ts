@@ -225,6 +225,12 @@ async function start(assembly: string, withDemo: boolean): Promise<Session> {
       sample.revealed = true;
       self.install(sample);
     },
+    revealSerious: () => {
+      const sample = ui.sample;
+      if (!sample?.local || !sample.revealed) return;
+      sample.seriousRevealed = true;
+      self.install(sample);
+    },
   }, signal));
   self.install(demoSample);
   data.onChange = () => ui.refresh();

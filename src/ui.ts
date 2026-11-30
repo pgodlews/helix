@@ -1,5 +1,7 @@
 import { CLASSES, SEQ_MAX_BIN, depthBand } from './config';
-import { carriedRows, evidenceText, lookupText, summaryText } from './claims';
+import {
+  CHIP_GATE, CHIP_STUDY, carriedRows, carriedText, chipNote, chipSummary, evidenceText, lookupText, summaryText,
+} from './claims';
 import { ClinvarDetail, Data, Hit, SampleSource } from './data';
 import { ZYG_LONG, ZYG_SHORT, changeKind } from './genotype';
 import { Chrom, formatBp, formatPos } from './genome';
@@ -39,6 +41,8 @@ export interface Actions {
   backToDemo(): void;
   /** The visitor asked to see ClinVar classifications for their own genome. */
   reveal(): void;
+  /** A chip file: the visitor asked, a second time, for its pathogenic matches as well. */
+  revealSerious(): void;
 }
 
 /** Somewhere the view can go: a search result, or a place named in the URL. */
@@ -201,7 +205,9 @@ export class UI {
     root.append(h('header', {},
       h('h2', {}, sample.sitesOnly ? 'In this file' : 'In this genome', h('small', {}, `${formatPos(sample.variants)} variants`)),
       h('div', { class: 'who' }, sample.label),
-      h('div', { class: 'note' }, sample.note)));
+      h('div', { class: 'note' }, sample.note),
+      // Said before anything else about a chip file, and whatever it matches.
+      sample.chip ? h('div', { class: 'note caution' }, chipNote(sample.chip.sites)) : null));
     const list = h('div', { class: 'list' });
     root.append(list, this.status, open);
 
@@ -214,6 +220,8 @@ export class UI {
           + 'ClinVar classifies as pathogenic, risk-associated or drug-response. That can include findings '
           + 'about serious, late-onset or untreatable conditions, and it also says something about your relatives.'),
         h('p', {}, 'This is not a medical test. A match can be wrong, and no match does not mean no risk.'),
+        sample.chip ? h('p', {}, 'Because this is chip data, pathogenic and likely pathogenic matches stay hidden '
+          + 'after this step, behind a second one that explains why.') : null,
         h('button', { class: 'btn primary', type: 'button', onclick: () => this.actions.reveal() },
           'Show my ClinVar matches'),
         h('div', { class: 'note' }, 'You can browse without ever turning this on.')));
@@ -237,8 +245,23 @@ export class UI {
           h('i'), info.name, h('em', {}, String(hits.length))),
         body));
     }
-    const summary = summaryText(sample.hits.length, sample.checked ?? 1, sample.unchecked ?? []);
+    // For a chip file "no match" is never said on its own: what matters is how little was tested.
+    const summary = sample.chip && !sample.unchecked?.length ? null
+      : summaryText(sample.hits.length, sample.checked ?? 1, sample.unchecked ?? []);
     if (summary) list.append(h('div', { class: 'note', style: 'padding:8px' }, summary));
+    if (sample.chip) {
+      list.append(h('div', { class: 'note', style: 'padding:8px' }, chipSummary(sample.chip)));
+      if (!sample.seriousRevealed) {
+        // No count is given: whether there is anything behind this button is itself a finding.
+        list.append(h('div', { class: 'gate' },
+          h('b', {}, 'Pathogenic matches from a chip stay hidden'),
+          ...CHIP_GATE.map((text) => h('p', {}, text)),
+          h('p', {}, h('a', { href: CHIP_STUDY, target: '_blank', rel: 'noopener' }, 'Weedon et al., BMJ 2021 ↗')),
+          h('button', { class: 'btn', type: 'button', onclick: () => this.actions.revealSerious() },
+            'Show unconfirmed pathogenic matches'),
+          h('div', { class: 'note' }, 'There may be none. Other matches are not affected.')));
+      }
+    }
   }
 
   private status: HTMLElement | null = null;
@@ -271,7 +294,7 @@ export class UI {
 
   /** The tag on a ClinVar record that the loaded file also has. */
   private carriedLabel(zyg: number): string {
-    return this.sample?.sitesOnly ? 'Listed in this file' : `In this genome · ${ZYG[zyg]}`;
+    return carriedText(ZYG[zyg], this.sample?.sitesOnly ? 'sites' : this.sample?.chip ? 'chip' : 'genome');
   }
 
   private hitRow(hit: Hit): HTMLElement {

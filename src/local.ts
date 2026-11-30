@@ -1,4 +1,4 @@
-import { CV_HIDDEN, CV_UNKNOWN } from './claims';
+import { CV_HIDDEN, CV_UNKNOWN, isSerious } from './claims';
 import { Data, Hit, SampleDetail, SampleLite, SampleSource } from './data';
 import { NO_COPY } from './genotype';
 import { Chrom, lowerBound } from './genome';
@@ -63,6 +63,11 @@ export class LocalSample implements SampleSource {
   readonly unchecked: string[];
   /** Clinical classifications stay hidden until the visitor asks to see them. */
   revealed = false;
+  readonly chip?: { sites: number; tested: number; total: number };
+  /** Chip files: pathogenic and likely pathogenic matches wait for a second request. */
+  seriousRevealed = false;
+  /** Flags with only the pathogenic and likely pathogenic classifications removed. */
+  private readonly mild = new Map<string, Uint8Array>();
   private readonly byName = new Map<string, LocalChrom>();
   private readonly plain = new Map<string, Uint8Array>();
   private readonly indels = new Map<string, Map<number, [string, string]>>();
@@ -81,14 +86,17 @@ export class LocalSample implements SampleSource {
     this.checked = parsed.chroms.length - parsed.unmatched.length;
     const kind = info.format === 'vcf' ? 'VCF' : info.format === '23andme' ? '23andMe raw data'
       : info.format === 'ancestry' ? 'AncestryDNA raw data' : 'genotype table';
+    if (info.format !== 'vcf') {
+      const counts = data.meta.clinvar.counts;
+      this.chip = { sites: parsed.sites, tested: parsed.chipTested, total: counts[0] + counts[1] };
+    }
     const unchecked = parsed.unmatched.length
       ? ` ClinVar could not be loaded for ${parsed.unmatched.join(', ')}, so matches there are unknown.` : '';
     this.note = (parsed.sitesOnly
       ? `${kind} with no sample column: it lists alleles but not who carries them. Read in your browser; nothing was uploaded.`
       : info.format === 'vcf'
       ? `${kind}, read in your browser. Nothing was uploaded.`
-      : `${kind}: ${parsed.sites.toLocaleString('en-US')} sites genotyped, a few hundredths of a percent of the genome. `
-        + 'Only sites that ClinVar also lists can be told apart from the reference. Read in your browser; nothing was uploaded.')
+      : `${kind}, read in your browser. Nothing was uploaded. Only positions that ClinVar also lists can be told apart from the reference.`)
       + unchecked;
     for (const c of parsed.chroms) {
       this.byName.set(c.name, c);
@@ -96,6 +104,9 @@ export class LocalSample implements SampleSource {
       const plain = new Uint8Array(c.flags.length);
       for (let i = 0; i < plain.length; i++) plain[i] = c.flags[i] & 7;
       this.plain.set(c.name, plain);
+      const mild = new Uint8Array(c.flags.length);
+      for (let i = 0; i < mild.length; i++) mild[i] = isSerious((c.flags[i] >> 3) - 1) ? c.flags[i] & 7 : c.flags[i];
+      this.mild.set(c.name, mild);
       this.indels.set(c.name, new Map(c.indels.map(([i, r, a]) => [i, [r, a]])));
       const rows = new Map<number, number[]>();
       c.matchVar.forEach((k, m) => {
@@ -120,8 +131,14 @@ export class LocalSample implements SampleSource {
     this.allHits.sort((x, y) => x.cls - y.cls || y.stars - x.stars);
   }
 
+  /** Whether pathogenic and likely pathogenic matches are being held back (chip files). */
+  private get holding(): boolean {
+    return !!this.chip && !this.seriousRevealed;
+  }
+
   get hits(): Hit[] {
-    return this.revealed ? this.allHits : [];
+    if (!this.revealed) return [];
+    return this.holding ? this.allHits.filter((h) => !isSerious(h.cls)) : this.allHits;
   }
 
   private alleles(c: LocalChrom, i: number): [string, string] {
@@ -133,13 +150,14 @@ export class LocalSample implements SampleSource {
   lite(chrom: Chrom): SampleLite {
     const c = this.byName.get(chrom.name);
     if (!c) return EMPTY;
-    return { pos: c.pos, flags: this.revealed ? c.flags : this.plain.get(chrom.name)! };
+    const flags = !this.revealed ? this.plain.get(chrom.name)! : this.holding ? this.mild.get(chrom.name)! : c.flags;
+    return { pos: c.pos, flags };
   }
 
   detail(chrom: Chrom, mb: number): SampleDetail {
     const c = this.byName.get(chrom.name);
     if (!c) return EMPTY_DETAIL;
-    const key = `${chrom.name}/${mb}/${this.revealed ? 1 : 0}`;
+    const key = `${chrom.name}/${mb}/${this.revealed ? (this.holding ? 1 : 2) : 0}`;
     let tile = this.tiles.get(key);
     if (tile) return tile;
     const size = this.data.meta.tile;
@@ -147,7 +165,9 @@ export class LocalSample implements SampleSource {
     const rows = this.rowsOf.get(chrom.name)!;
     // Before the reveal, every variant's match state is hidden, matched or not; where ClinVar
     // could not be loaded, it is unknown. Only then does 0 mean "checked, no record".
-    const state = (i: number) => (!this.revealed ? CV_HIDDEN : c.unmatched ? CV_UNKNOWN : c.flags[i] >> 3 ? 1 : 0);
+    // A chip file's pathogenic matches stay hidden until its second consent.
+    const hidden = (i: number) => !this.revealed || (this.holding && isSerious((c.flags[i] >> 3) - 1));
+    const state = (i: number) => (hidden(i) ? CV_HIDDEN : c.unmatched ? CV_UNKNOWN : c.flags[i] >> 3 ? 1 : 0);
     const end = lowerBound(c.pos, (mb + 1) * size);
     for (let i = lowerBound(c.pos, mb * size); i < end; i++) {
       const [ref, alt] = this.alleles(c, i);
@@ -157,7 +177,7 @@ export class LocalSample implements SampleSource {
       tile.n.push(ref.length);
       tile.z.push(c.flags[i] & 3);
       tile.cv.push(state(i));
-      tile.rows!.push(this.revealed ? rows.get(i) ?? [] : []);
+      tile.rows!.push(hidden(i) ? [] : rows.get(i) ?? []);
     }
     if (this.tiles.size > 64) this.tiles.clear();
     this.tiles.set(key, tile);

@@ -50,6 +50,8 @@ export interface Parsed {
   skipped: number;
   /** A VCF with no sample column: alleles listed, nobody's genotype. */
   sitesOnly: boolean;
+  /** Array files: pathogenic and likely pathogenic single-base ClinVar records at positions the chip read. */
+  chipTested: number;
   /** Chromosomes whose ClinVar index could not be loaded, so matches there are unknown. */
   unmatched: string[];
 }
@@ -326,6 +328,7 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
   const out: LocalChrom[] = [];
   let variants = 0;
   let matched = 0;
+  let chipTested = 0;
   let step = 0;
   const unmatchedNames: string[] = [];
   for (const { name } of chroms) {
@@ -372,6 +375,10 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
         const a1 = b.sitesGeno[i] >> 3;
         const a2 = b.sitesGeno[i] & 7;
         if (a1 > 3 && a2 > 3) continue;
+        // How much of ClinVar this chip could have matched at all, for the summary.
+        for (let j = lower(p); j < cpos.length && cpos[j] === p; j++) {
+          if (csnv[j] & 0x80 && (cmeta[j] & 15) <= 1) chipTested++;
+        }
         let ref = -1;
         const seen = new Set<number>();
         for (let j = lower(p); j < cpos.length && cpos[j] === p; j++) {
@@ -453,6 +460,7 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
   return {
     chroms: out, variants, sites, matched, skipped, unmatched: unmatchedNames,
     sitesOnly: info.format === 'vcf' && siteRecords > 0 && sampleRecords === 0,
+    chipTested,
   };
 }
 

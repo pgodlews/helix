@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import {
   NO_CALL, NO_COPY, ZYG_HEMI, ZYG_HET, ZYG_HOM, ZYG_LONG, ZYG_UNKNOWN, changeKind, pairZygosity, zygosity,
 } from '../src/genotype.ts';
-import { CV_HIDDEN, CV_UNKNOWN, carriedRows, evidenceText, lookupText, summaryText } from '../src/claims.ts';
+import {
+  CV_HIDDEN, CV_UNKNOWN, carriedRows, carriedText, chipNote, chipSummary, evidenceText, isSerious, lookupText, summaryText,
+} from '../src/claims.ts';
 
 test('a VCF genotype says only what it contains', () => {
   assert.equal(zygosity('0/1', 1), ZYG_HET);
@@ -106,4 +108,27 @@ test('the findings summary says "no match" only of chromosomes that were checked
   assert.match(none, /unknown/);
   assert.match(summaryText(0, 2, ['chrX'])!, /other chromosomes.*chrX.*unknown/);
   assert.match(summaryText(3, 2, ['chrX'])!, /may be incomplete/);
+});
+
+test('a chip file is described as chip data, and its matches as unconfirmed', () => {
+  const note = chipNote(600000);
+  assert.match(note, /600,000/);
+  assert.match(note, /no read depth or quality/);
+  assert.match(note, /unconfirmed/);
+  assert.equal(carriedText('heterozygous', 'chip'), 'In this genome · heterozygous · chip call, not confirmed');
+  assert.equal(carriedText('heterozygous', 'genome'), 'In this genome · heterozygous');
+  assert.equal(carriedText('heterozygous', 'sites'), 'Listed in this file');
+});
+
+test('a chip file never gets a bare "no match": it says how little was tested', () => {
+  const text = chipSummary({ tested: 9000, total: 360000 });
+  assert.match(text, /9,000 of ClinVar's 360,000/);
+  assert.match(text, /2\.5%/);
+  assert.match(text, /not tested/);
+  assert.match(text, /does not mean no variant/);
+  assert.match(chipSummary({ tested: 1, total: 360000 }), /under 0\.1%/);
+});
+
+test('only pathogenic and likely pathogenic wait for the second consent', () => {
+  assert.deepEqual([0, 1, 2, 5, 6, 7].map(isSerious), [true, true, false, false, false, false]);
 });
