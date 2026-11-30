@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  page:
+    name: Page (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22 is what the Docker image ships; 24 is the current LTS.
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --no-fund --no-audit
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Smoke-test the server
+        # Serve the built page with a stand-in data folder and check the page, a range
+        # request and that paths outside the served folders are refused.
+        run: |
+          set -euo pipefail
+          data=$(mktemp -d)
+          head -c 4096 /dev/urandom > "$data/probe.bin"
+          mkdir -p public && ln -sfn "$data" public/data
+          PORT=8091 node tools/serve.mjs & pid=$!
+          trap 'kill $pid' EXIT
+          for _ in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:8091/ && break; sleep 0.5; done
+          curl -sf http://127.0.0.1:8091/ | grep -q '<html'
+          test "$(curl -sf -r 100-199 -o /dev/null -w '%{http_code} %{size_download}' http://127.0.0.1:8091/data/probe.bin)" = "206 100"
+          test "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is http://127.0.0.1:8091/../package.json)" != 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is 'http://127.0.0.1:8091/data/%2e%2e/package.json')" != 200
+          echo "server ok"
+
+  tools:
+    name: Tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Shell scripts
+        run: shellcheck tools/*.sh
+      - name: Python
+        run: python3 -m py_compile tools/build_data.py
+      - name: Node scripts
+        run: for f in tools/*.mjs; do node --check "$f"; done
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: helix:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Check the image
+        # The image holds no data, and its normal start downloads it, so only check that
+        # the page and the data tools are in place.
+        run: |
+          docker run --rm --entrypoint sh helix:ci -c \
+            'test -f dist/index.html && bcftools --version >/dev/null && tabix --version >/dev/null && python3 --version && node --version'

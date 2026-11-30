@@ -1,5 +1,7 @@
 # Helix
 
+[![CI](https://github.com/pgodlews/helix/actions/workflows/ci.yml/badge.svg)](https://github.com/pgodlews/helix/actions/workflows/ci.yml)
+
 ![A stretch of the CFTR gene drawn as a double helix: one coloured rung per base pair, ClinVar records as glowing pins](docs/hero.jpg)
 
 Helix is a DNA visualisation tool. It draws a human genome as one continuous double helix that
