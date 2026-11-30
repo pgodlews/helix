@@ -119,7 +119,7 @@ async function openLocal(file: File, current: Session): Promise<void> {
     }
     loader.onProgress = (stage, fraction) => s.ui.setStatus(`${stage} ${file.name}… ${Math.round(fraction * 100)}%`);
     s.ui.setStatus(`Reading ${file.name}…`);
-    const parsed = await loader.parse(s.data.base, s.data.meta.chroms);
+    const parsed = await loader.parse(s.data.base, s.data.meta.chroms, s.data.meta.tile);
     if (!parsed.variants) {
       throw new Error(parsed.sites
         ? 'No variants could be placed. The file may use a different genome build or chromosome naming.'

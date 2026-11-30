@@ -40,9 +40,9 @@ export class LocalLoader {
     return p;
   }
 
-  parse(base: string, chroms: { name: string; length: number }[]): Promise<Parsed> {
+  parse(base: string, chroms: { name: string; length: number }[], tile: number): Promise<Parsed> {
     const p = this.wait('done', (m) => (m as { result: Parsed }).result);
-    this.send({ type: 'parse', base: new URL(base, location.href).href, chroms });
+    this.send({ type: 'parse', base: new URL(base, location.href).href, chroms, tile });
     return p;
   }
 
@@ -59,12 +59,16 @@ export class LocalSample implements SampleSource {
   readonly variants: number;
   readonly local = true;
   readonly sitesOnly: boolean;
+  readonly checked: number;
+  readonly unchecked: string[];
   /** Clinical classifications stay hidden until the visitor asks to see them. */
   revealed = false;
   private readonly byName = new Map<string, LocalChrom>();
   private readonly plain = new Map<string, Uint8Array>();
   private readonly indels = new Map<string, Map<number, [string, string]>>();
   private readonly tiles = new Map<string, SampleDetail>();
+  /** Per chromosome: variant index to the ClinVar detail rows it matched on its full allele. */
+  private readonly rowsOf = new Map<string, Map<number, number[]>>();
   private allHits: Hit[] = [];
   readonly matched: number;
 
@@ -73,6 +77,8 @@ export class LocalSample implements SampleSource {
     this.variants = parsed.variants;
     this.matched = parsed.matched;
     this.sitesOnly = parsed.sitesOnly;
+    this.unchecked = parsed.unmatched;
+    this.checked = parsed.chroms.length - parsed.unmatched.length;
     const kind = info.format === 'vcf' ? 'VCF' : info.format === '23andme' ? '23andMe raw data'
       : info.format === 'ancestry' ? 'AncestryDNA raw data' : 'genotype table';
     const unchecked = parsed.unmatched.length
@@ -91,6 +97,13 @@ export class LocalSample implements SampleSource {
       for (let i = 0; i < plain.length; i++) plain[i] = c.flags[i] & 7;
       this.plain.set(c.name, plain);
       this.indels.set(c.name, new Map(c.indels.map(([i, r, a]) => [i, [r, a]])));
+      const rows = new Map<number, number[]>();
+      c.matchVar.forEach((k, m) => {
+        const list = rows.get(k);
+        if (list) list.push(c.matchRow[m]);
+        else rows.set(k, [c.matchRow[m]]);
+      });
+      this.rowsOf.set(c.name, rows);
       const chrom = data.genome.chrom(c.name);
       if (!chrom) continue;
       for (let i = 0; i < c.pos.length; i++) {
@@ -130,7 +143,8 @@ export class LocalSample implements SampleSource {
     let tile = this.tiles.get(key);
     if (tile) return tile;
     const size = this.data.meta.tile;
-    tile = { p: [], r: [], a: [], n: [], z: [], cv: [] };
+    tile = { p: [], r: [], a: [], n: [], z: [], cv: [], rows: [] };
+    const rows = this.rowsOf.get(chrom.name)!;
     // Before the reveal, every variant's match state is hidden, matched or not; where ClinVar
     // could not be loaded, it is unknown. Only then does 0 mean "checked, no record".
     const state = (i: number) => (!this.revealed ? CV_HIDDEN : c.unmatched ? CV_UNKNOWN : c.flags[i] >> 3 ? 1 : 0);
@@ -143,6 +157,7 @@ export class LocalSample implements SampleSource {
       tile.n.push(ref.length);
       tile.z.push(c.flags[i] & 3);
       tile.cv.push(state(i));
+      tile.rows!.push(this.revealed ? rows.get(i) ?? [] : []);
     }
     if (this.tiles.size > 64) this.tiles.clear();
     this.tiles.set(key, tile);

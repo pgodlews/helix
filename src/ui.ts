@@ -1,5 +1,5 @@
 import { CLASSES, SEQ_MAX_BIN, depthBand } from './config';
-import { evidenceText, lookupText } from './claims';
+import { carriedRows, evidenceText, lookupText, summaryText } from './claims';
 import { ClinvarDetail, Data, Hit, SampleSource } from './data';
 import { ZYG_LONG, ZYG_SHORT, changeKind } from './genotype';
 import { Chrom, formatBp, formatPos } from './genome';
@@ -237,8 +237,8 @@ export class UI {
           h('i'), info.name, h('em', {}, String(hits.length))),
         body));
     }
-    if (!sample.hits.length) list.append(h('div', { class: 'note', style: 'padding:8px' },
-      'No variants here match a ClinVar record classified as pathogenic, conflicting, drug response or risk.'));
+    const summary = summaryText(sample.hits.length, sample.checked ?? 1, sample.unchecked ?? []);
+    if (summary) list.append(h('div', { class: 'note', style: 'padding:8px' }, summary));
   }
 
   private status: HTMLElement | null = null;
@@ -327,25 +327,24 @@ export class UI {
         return;
       }
       // What the loaded genome has in this window, keyed by position and alleles.
-      const carried = new Map<string, number>();
+      // Per tile, which ClinVar records the loaded genome carries (row to zygosity), and its
+      // variants with no record shown.
+      const carried: Map<number, number>[] = [];
       const own: { p: number; r: string; a: string; z: number; cv: number }[] = [];
-      if (this.sample) {
-        for (let mb = Math.floor(start / tileSize); mb <= Math.floor((end - 1) / tileSize); mb++) {
-          const t = this.sample.detail(chrom, mb);
-          if (!t) continue;
-          t.p.forEach((p, i) => {
-            if (p < start || p >= end) return;
-            if (t.cv[i] > 0) carried.set(`${p}:${t.r[i]}>${t.a[i]}`, t.z[i]);
-            else own.push({ p, r: t.r[i], a: t.a[i], z: t.z[i], cv: t.cv[i] });
-          });
-        }
-      }
+      const firstMb = Math.floor(start / tileSize);
+      (tiles as ClinvarDetail[]).forEach((ct, ti) => {
+        const t = this.sample?.detail(chrom, firstMb + ti);
+        carried.push(t ? carriedRows(t, ct) : new Map());
+        t?.p.forEach((p, i) => {
+          if (p >= start && p < end && !(t.cv[i] > 0)) own.push({ p, r: t.r[i], a: t.a[i], z: t.z[i], cv: t.cv[i] });
+        });
+      });
       let shown = 0;
       let total = 0;
-      for (const t of tiles as ClinvarDetail[]) {
+      (tiles as ClinvarDetail[]).forEach((t, ti) => {
         t.p.forEach((p, i) => {
           if (p < start || p >= end) return;
-          const z = carried.get(`${p}:${t.r[i]}>${t.a[i]}`);
+          const z = carried[ti].get(i);
           const visible = cls === null ? f.classes[t.c[i]] || z !== undefined : t.c[i] === cls;
           if (!visible || Math.min(t.s[i], 3) < f.minStars) return;
           total++;
@@ -367,7 +366,7 @@ export class UI {
             this.readLine(chrom, p, t.r[i], t.a[i], t.n[i]),
             z !== undefined ? h('span', { class: 'carried' }, this.carriedLabel(z)) : null));
         });
-      }
+      });
       if (total > shown) body.push(h('p', { class: 'note' }, `…and ${formatPos(total - shown)} more here. Zoom in to separate them.`));
       // "No record" is said only when ClinVar was actually checked for this variant and its
       // records here loaded; hidden and unknown are said as such.

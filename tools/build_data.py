@@ -32,6 +32,7 @@ import argparse
 import gzip
 import json
 import os
+import shutil
 import subprocess
 import sys
 from array import array
@@ -205,6 +206,18 @@ def check(proc, what: str) -> None:
         raise RuntimeError(f"{what} failed (exit status {code})")
 
 
+def publish(built: Path, final: Path) -> None:
+    """Put a finished build in place of the previous one, then delete the previous one."""
+    old = final.with_name(f".{final.name}.old")
+    if old.exists():
+        shutil.rmtree(old)
+    if final.exists():
+        final.rename(old)
+    built.rename(final)
+    if old.exists():
+        shutil.rmtree(old)
+
+
 def index(vcf: Path) -> None:
     """(Re)build a VCF's tabix index unless one newer than the file is already there."""
     tbi = Path(str(vcf) + ".tbi")
@@ -367,8 +380,14 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 2))
     a = ap.parse_args()
 
-    src, out = a.src / a.assembly, a.out / a.assembly
-    out.mkdir(parents=True, exist_ok=True)
+    # Build into a fresh folder and swap it in only once everything is written: building over
+    # the old release would leave behind any tile whose region is empty in the new one (a
+    # withdrawn record would still be served), and a failed build would leave a mix of both.
+    src, final = a.src / a.assembly, a.out / a.assembly
+    out = a.out / f".{a.assembly}.building"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
 
     lengths = {}
     for line in (src / "chrom.sizes").read_text().splitlines():
@@ -436,6 +455,7 @@ def main() -> None:
             "chroms": [c for c in chroms if results[c]["n_sample"]],
         })
     dump(out / "meta.json", meta)
+    publish(out, final)
     print(json.dumps({k: meta[k] for k in ("assembly", "clinvar", "samples")}, indent=1))
 
 

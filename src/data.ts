@@ -72,6 +72,8 @@ export interface SampleDetail {
   z: number[];
   /** ClinVar variation id (or 1) of the matching record; 0 if checked and none; or CV_HIDDEN, CV_UNKNOWN. */
   cv: number[];
+  /** Files read in the browser: the ClinVar detail rows (same tile) each variant matched on its full allele. */
+  rows?: number[][];
 }
 
 export interface Hit {
@@ -110,6 +112,9 @@ export interface SampleSource {
   genotype?(chrom: Chrom, pos: number): string | null;
   /** A VCF with no sample column: it lists alleles but says nothing about anyone carrying them. */
   readonly sitesOnly?: boolean;
+  /** Files read in the browser: chromosomes with variants that were matched against ClinVar, and those that could not be. */
+  readonly checked?: number;
+  readonly unchecked?: string[];
 }
 
 /** Cache for resources that load in the background and are polled by the render loop. */

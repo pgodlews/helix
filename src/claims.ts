@@ -24,6 +24,8 @@ export interface EvidenceCounts {
   alt: [number, number, number, number];
   del: number;
   ins: number;
+  /** Reads whose base here is unknown (N). */
+  unknown: number;
 }
 
 /**
@@ -37,9 +39,72 @@ export function evidenceText(kind: ChangeKind, ref: string, alt: string, ev: Evi
   if (kind === 'snv') {
     const n = ev.alt['ACGT'.indexOf(alt)];
     const other = ev.alt.reduce((x, y) => x + y, 0) - n;
-    return `${ref} ${ev.depth - n - other} · ${alt} ${n}${other ? ` · other ${other}` : ''}`;
+    const refReads = ev.depth - n - other - ev.unknown;
+    return `${ref} ${refReads} · ${alt} ${n}${other ? ` · other ${other}` : ''}${ev.unknown ? ` · N ${ev.unknown}` : ''}`;
   }
   if (kind === 'deletion') return `${ev.del} of ${total} have a deletion here (of any length)`;
   if (kind === 'insertion') return `${ev.ins} of ${total} have an insertion here (of any sequence)`;
   return 'depth only: reads are not counted for this kind of change';
+}
+
+/** A sample's variants in one detail tile, as far as the join needs them. */
+export interface SampleRows {
+  p: number[];
+  r: string[];
+  a: string[];
+  z: number[];
+  /** Match state, or for the demo genome the matched record's ClinVar id. */
+  cv: number[];
+  /** Files read in the browser: the ClinVar rows of the same tile each variant matched, by full allele. */
+  rows?: number[][];
+}
+
+/** One ClinVar detail tile, as far as the join needs it. */
+export interface ClinvarRows {
+  p: number[];
+  r: string[];
+  a: string[];
+  id: number[];
+}
+
+/** Alleles longer than this many bases are shortened in the tiles, to "first 12…(N bp)". */
+const shortened = (allele: string) => allele.includes('…');
+
+/**
+ * Which ClinVar records in a tile the sample carries: row index to zygosity. Display text is
+ * not an identity, since two long alleles can shorten to the same text, so the join uses the
+ * rows matched on the full allele where the file was read here, and otherwise the text only
+ * where it is written in full, falling back to the matched record's id.
+ */
+export function carriedRows(sample: SampleRows, clinvar: ClinvarRows): Map<number, number> {
+  const out = new Map<number, number>();
+  sample.p.forEach((p, i) => {
+    if (!(sample.cv[i] > 0)) return;
+    if (sample.rows) {
+      for (const row of sample.rows[i]) out.set(row, sample.z[i]);
+      return;
+    }
+    clinvar.p.forEach((q, j) => {
+      if (q !== p) return;
+      const full = !shortened(clinvar.r[j]) && !shortened(clinvar.a[j]);
+      if (full ? clinvar.r[j] === sample.r[i] && clinvar.a[j] === sample.a[i] : clinvar.id[j] === sample.cv[i]) {
+        out.set(j, sample.z[i]);
+      }
+    });
+  });
+  return out;
+}
+
+/**
+ * The line under a revealed genome's findings. `checked` is how many chromosomes with variants
+ * were matched against ClinVar, `unchecked` the ones whose ClinVar could not be loaded. "No
+ * match" is said only of chromosomes that were checked.
+ */
+export function summaryText(hits: number, checked: number, unchecked: string[]): string | null {
+  const notable = 'a ClinVar record classified as pathogenic, conflicting, drug response or risk';
+  const missing = unchecked.length ? `ClinVar could not be loaded for ${unchecked.join(', ')}` : '';
+  if (hits) return missing ? `${missing}, so this list may be incomplete.` : null;
+  if (!missing) return `No variants here match ${notable}.`;
+  if (!checked) return `${missing}, so whether any of these variants match ClinVar is unknown.`;
+  return `No variants on the other chromosomes match ${notable}. ${missing}, so matches there are unknown.`;
 }

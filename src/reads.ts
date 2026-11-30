@@ -16,7 +16,9 @@ export const READ_BLOCK = 8192;
 /** Largest bin (base pairs per rung) at which depth is drawn; beyond it too much must be decoded. */
 export const DEPTH_MAX_BIN = 200;
 
-const FIELDS = 7; // depth, then reads showing A, C, G, T instead of the reference, deletions, insertions
+// depth, then reads showing A, C, G, T instead of the reference, deletions, insertions, and reads
+// whose base here is unknown (N or another ambiguity code)
+const FIELDS = 8;
 /** As `samtools depth`: skip unmapped, secondary, QC-fail and duplicate reads. */
 const SKIP = 0x4 | 0x100 | 0x200 | 0x400;
 const MAX_BLOCKS = 600;
@@ -33,6 +35,8 @@ export interface Evidence {
   del: number;
   /** Reads with an insertion starting here. */
   ins: number;
+  /** Reads covering the position whose base there is unknown (N): neither reference nor alternate. */
+  unknown: number;
 }
 
 const normal = (name: string) => {
@@ -194,7 +198,9 @@ export class ReadSource {
       r.forEachMismatch((code, pos, length, bases) => {
         if (code === RF_SUBST) {
           const base = 'ACGT'.indexOf(bases);
-          if (base >= 0 && pos >= start && pos < end) bump(pos, 1 + base);
+          // An N (or other ambiguity code) is counted apart: left in with the reference it
+          // would be read as support for the reference.
+          if (pos >= start && pos < end) bump(pos, base >= 0 ? 1 + base : 7);
         } else if (code === RF_DELETION) {
           const to = Math.min(pos + length, end);
           for (let p = Math.max(pos, start); p < to; p++) bump(p, 5);
@@ -225,7 +231,7 @@ export class ReadSource {
     if (!block) return null;
     const o = (pos % READ_BLOCK) * FIELDS;
     if (o >= block.length) return null;
-    return { depth: block[o], alt: [block[o + 1], block[o + 2], block[o + 3], block[o + 4]], del: block[o + 5], ins: block[o + 6] };
+    return { depth: block[o], alt: [block[o + 1], block[o + 2], block[o + 3], block[o + 4]], del: block[o + 5], ins: block[o + 6], unknown: block[o + 7] };
   }
 
   /** Mean depth over [start, end), or -1 while any of it is not loaded. */

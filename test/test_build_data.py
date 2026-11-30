@@ -62,5 +62,45 @@ class Index(unittest.TestCase):
             self.assertEqual(self.count(vcf), 5000)
 
 
+
+@unittest.skipUnless(HAVE_HTSLIB, "needs tabix and bgzip")
+class Releases(unittest.TestCase):
+    """Two ClinVar releases built into the same output folder, as a weekly refresh does."""
+
+    TILE = 1_000_000
+
+    def release(self, src: Path, records: list) -> None:
+        head = "##fileformat=VCFv4.2\n##fileDate=20261130\n##contig=<ID=21,length=3000000>\n"
+        head += "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        body = "".join(f"21\t{pos}\t{vid}\tA\tG\t.\t.\tCLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_single_submitter\n"
+                       for pos, vid in records)
+        vcf = src / "GRCh38" / "clinvar.vcf.gz"
+        for stale in (vcf, Path(str(vcf) + ".tbi")):
+            stale.unlink(missing_ok=True)
+        vcf.write_bytes(subprocess.run(["bgzip", "-c"], input=(head + body).encode(), capture_output=True, check=True).stdout)
+
+    def build(self, src: Path, out: Path) -> None:
+        subprocess.run([sys.executable, str(Path(build_data.__file__)), "--src", str(src), "--out", str(out), "--jobs", "1"],
+                       check=True, capture_output=True)
+
+    def test_a_withdrawn_record_is_not_served(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / "src", Path(d) / "tiles"
+            (src / "GRCh38").mkdir(parents=True)
+            (src / "GRCh38" / "chrom.sizes").write_text("chr21\t3000000\n")
+            for name in ("ncbiRefSeqSelect.txt.gz", "cytoBand.txt.gz"):
+                (src / "GRCh38" / name).write_bytes(subprocess.run(["bgzip", "-c"], input=b"", capture_output=True, check=True).stdout)
+            # First release: records in megabases 0 and 2. Second: megabase 0 only.
+            self.release(src, [(1000, 11), (2_500_000, 22)])
+            self.build(src, out)
+            tiles = out / "GRCh38" / "clinvar" / "detail" / "chr21"
+            self.assertEqual(sorted(p.name for p in tiles.iterdir()), ["0.json", "2.json"])
+            self.release(src, [(1000, 11)])
+            self.build(src, out)
+            self.assertEqual(sorted(p.name for p in tiles.iterdir()), ["0.json"])
+            # Only the finished release is left; no build folders behind it.
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["GRCh38"])
+
+
 if __name__ == "__main__":
     unittest.main()

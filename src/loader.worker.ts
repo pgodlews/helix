@@ -26,6 +26,12 @@ export interface LocalChrom {
   flags: Uint8Array;
   /** True if ClinVar could not be loaded for this chromosome: no match here means unknown. */
   unmatched?: boolean;
+  /**
+   * Every ClinVar record a variant matches on its full allele, as pairs: the variant's index,
+   * and the record's row in its detail tile. The card joins on these, not on display text.
+   */
+  matchVar: Uint32Array;
+  matchRow: Uint32Array;
   /** 0x80 | ref << 2 | alt for single-base changes, else 0 and the alleles are in `indels`. */
   allele: Uint8Array;
   stars: Uint8Array;
@@ -50,7 +56,7 @@ export interface Parsed {
 
 export type ToWorker =
   | { type: 'open'; file: File }
-  | { type: 'parse'; base: string; chroms: { name: string; length: number }[] };
+  | { type: 'parse'; base: string; chroms: { name: string; length: number }[]; tile: number };
 
 export type FromWorker =
   | { type: 'sniffed'; info: Sniffed }
@@ -248,7 +254,7 @@ async function sniff(f: File): Promise<Sniffed> {
   return info;
 }
 
-async function parse(f: File, info: Sniffed, base: string, chroms: { name: string; length: number }[]): Promise<Parsed> {
+async function parse(f: File, info: Sniffed, base: string, chroms: { name: string; length: number }[], tile: number): Promise<Parsed> {
   const builders = new Map<string, Builder>(chroms.map((c) => [c.name, new Builder()]));
   let sites = 0;
   let skipped = 0;
@@ -396,6 +402,8 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
     const flags = new Uint8Array(n);
     const allele = new Uint8Array(n);
     const stars = new Uint8Array(n);
+    const matchVar: number[] = [];
+    const matchRow: number[] = [];
     const indels: [number, string, string][] = [];
     for (let k = 0; k < n; k++) {
       const i = order[k];
@@ -413,8 +421,13 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
       let cls = -1;
       let best = -1;
       const key = fnv1a(`${ref}>${alt}`);
+      // Detail tiles hold a chromosome's records in the same order as the lite index, a tile per
+      // `tile` bases, so a record's row in its tile is its index less the tile's first index.
+      const tileFirst = lower(Math.floor(pos[k] / tile) * tile);
       for (let j = lower(pos[k]); j < cpos.length && cpos[j] === pos[k]; j++) {
         if (ckeys[j] !== key) continue;
+        matchVar.push(k);
+        matchRow.push(j - tileFirst);
         const st = cmeta[j] >> 4;
         if (st > best) {
           best = st;
@@ -426,7 +439,10 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
       if (cls >= 0) matched++;
     }
     variants += n;
-    const chrom: LocalChrom = { name, pos, flags, allele, stars, indels, unmatched };
+    const chrom: LocalChrom = {
+      name, pos, flags, allele, stars, indels, unmatched,
+      matchVar: Uint32Array.from(matchVar), matchRow: Uint32Array.from(matchRow),
+    };
     if (b.sitesPos.length) {
       chrom.sitesPos = Uint32Array.from(b.sitesPos);
       chrom.sitesGeno = Uint8Array.from(b.sitesGeno);
@@ -447,7 +463,7 @@ ctx.onmessage = async (e) => {
       sniffed = await sniff(file);
       ctx.postMessage({ type: 'sniffed', info: sniffed });
     } else if (e.data.type === 'parse' && file && sniffed) {
-      const result = await parse(file, sniffed, e.data.base, e.data.chroms);
+      const result = await parse(file, sniffed, e.data.base, e.data.chroms, e.data.tile);
       const transfer: Transferable[] = [];
       for (const c of result.chroms) {
         transfer.push(c.pos.buffer, c.flags.buffer, c.allele.buffer, c.stars.buffer);
