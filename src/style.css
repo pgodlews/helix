@@ -197,7 +197,10 @@ body {
   max-height: calc(100vh - 78px - 150px);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  /* On a short window the panel scrolls; cut off, the consent button could not be reached. */
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2a3552 transparent;
 }
 
 .panel h2 {
