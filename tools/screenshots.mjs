@@ -24,7 +24,8 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true,
 
 async function shot(name, { url, w = 1440, h = 900, wait = 7000, act }) {
   if (only.length && !only.includes(name)) return;
-  const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 2 });
+  // The README images show the dark theme; headless Chrome would otherwise pick the light one.
+  const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 2, colorScheme: 'dark' });
   page.on('pageerror', (e) => console.log(name, 'pageerror', e.message.slice(0, 200)));
   await page.goto(BASE + url, { waitUntil: 'load' });
   await page.waitForFunction(() => window.dna && document.getElementById('boot').classList.contains('done'), null, { timeout: 30000 });

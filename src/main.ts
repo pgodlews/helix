@@ -1,10 +1,11 @@
-import { CLASSES, SEQ_MAX_BIN, S_MAX } from './config';
+import { CLASSES, SEQ_MAX_BIN, S_MAX, theme } from './config';
 import { Data, SampleSource } from './data';
 import { HelixScene, Picked } from './helix';
 import { LocalLoader, LocalSample } from './local';
 import { Minimap, Overlay } from './overlay';
 import { DEPTH_MAX_BIN, ReadInput, ReadSource } from './reads';
 import { Filters, RungFactory } from './rungs';
+import { initTheme, onTheme, toggleTheme } from './theme';
 import { TwoBit } from './twobit';
 import { UI } from './ui';
 import { View } from './view';
@@ -13,6 +14,19 @@ const params = new URLSearchParams(location.search);
 const boot = document.getElementById('boot')!;
 const canvas = document.getElementById('gl') as HTMLCanvasElement;
 const DEMO_ASSEMBLY = 'GRCh38';
+
+// ---- theme: the button shows, and says, which theme it switches to ------------------------
+initTheme();
+const themeButton = document.getElementById('theme')!;
+const labelThemeButton = () => {
+  const text = `Switch to ${theme() === 'dark' ? 'light' : 'dark'} theme`;
+  themeButton.title = text;
+  themeButton.setAttribute('aria-label', text);
+};
+labelThemeButton();
+onTheme(labelThemeButton);
+onTheme((name) => scene?.setTheme(name));
+themeButton.addEventListener('click', toggleTheme);
 
 function fail(message: string): void {
   boot.classList.remove('done');
@@ -42,9 +56,11 @@ function showWatermark(text: string | null): void {
   document.body.classList.toggle('watermarked', !!text);
   if (!text) return;
   const safe = text.toUpperCase().replace(/[<>&'"]/g, '');
+  // White on the dark theme, ink on the light one: either way it must show on a screenshot.
+  const [ink, opacity] = theme() === 'light' ? ['#1b2440', '0.16'] : ['white', '0.2'];
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='600' height='300'><text x='300' y='150' `
     + `text-anchor='middle' transform='rotate(-22 300 150)' font-family='system-ui,sans-serif' font-size='25' `
-    + `font-weight='700' letter-spacing='5' fill='white' fill-opacity='0.2'>${safe}</text></svg>`;
+    + `font-weight='700' letter-spacing='5' fill='${ink}' fill-opacity='${opacity}'>${safe}</text></svg>`;
   document.getElementById('watermark')!.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
@@ -160,6 +176,7 @@ async function start(assembly: string, withDemo: boolean): Promise<Session> {
 
   if (!scene) {
     scene = new HelixScene(canvas);
+    scene.setTheme(theme());
     // Size the canvas before the renderer creates its first textures.
     scene.resize(Math.max(2, window.innerWidth), Math.max(2, window.innerHeight), Math.min(window.devicePixelRatio || 1, 2));
     await scene.init();
@@ -211,6 +228,13 @@ async function start(assembly: string, withDemo: boolean): Promise<Session> {
   }, signal));
   self.install(demoSample);
   data.onChange = () => ui.refresh();
+  // A change of theme: rungs and the minimap strips were drawn in the old colours.
+  const offTheme = onTheme(() => {
+    factory.invalidate();
+    minimap.retheme();
+    mark();
+  });
+  signal.addEventListener('abort', offTheme);
   if (params.has('clean')) document.body.classList.add('clean');
 
   const resize = () => {

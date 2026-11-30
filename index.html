@@ -3,7 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="dark light" />
+    <script>
+      // Pick the theme before the first paint (src/theme.ts makes the same choice and owns it after).
+      try {
+        const t = new URLSearchParams(location.search).get('theme') || localStorage.getItem('helix-theme')
+          || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+      } catch {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    </script>
     <title>Helix</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -27,10 +37,21 @@
         <div id="locus-main"></div>
         <div id="locus-sub"></div>
       </div>
-      <form id="search" autocomplete="off">
-        <input id="q" type="search" placeholder="Gene or position: BRCA2, chr7:117,559,590" spellcheck="false" />
-        <ul id="suggest" hidden></ul>
-      </form>
+      <div id="tools">
+        <form id="search" autocomplete="off">
+          <input id="q" type="search" placeholder="Gene or position: BRCA2, chr7:117,559,590" spellcheck="false" />
+          <ul id="suggest" hidden></ul>
+        </form>
+        <button id="theme" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+          <svg class="sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.2" />
+            <path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7" />
+          </svg>
+          <svg class="moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z" />
+          </svg>
+        </button>
+      </div>
     </header>
 
     <aside id="filters" class="panel"></aside>

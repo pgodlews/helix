@@ -1,4 +1,4 @@
-import { BASE_HEX, CLASSES, DEPTH_HEX, SEQ_MAX_BIN, depthBand } from './config';
+import { CLASSES, SEQ_MAX_BIN, depthBand } from './config';
 import { ClinvarDetail, Data, Hit, SampleSource } from './data';
 import { Chrom, formatBp, formatPos } from './genome';
 import { HelixScene, Picked } from './helix';
@@ -116,7 +116,7 @@ export class UI {
           apply();
         });
         boxes.push(box);
-        return h('label', { class: 'cls', style: `--c:${c.hex}` },
+        return h('label', { class: 'cls', style: `--c:var(--cls-${i})` },
           box, h('i'), h('span', {}, c.name), h('em', {}, formatPos(this.data.meta.clinvar.counts[i])));
       }),
     );
@@ -230,7 +230,7 @@ export class UI {
         }
       };
       fill(cls <= 1 ? 8 : 3);
-      list.append(h('div', { class: 'group', style: `--c:${info.hex}` },
+      list.append(h('div', { class: 'group', style: `--c:var(--cls-${cls})` },
         h('button', { type: 'button', onclick: () => (body.hidden = !body.hidden) },
           h('i'), info.name, h('em', {}, String(hits.length))),
         body));
@@ -346,7 +346,7 @@ export class UI {
           shown++;
           const info = CLASSES[t.c[i]];
           const gene = t.dict.g[t.g[i]];
-          body.push(h('div', { class: 'var', style: `--c:${info.hex}` },
+          body.push(h('div', { class: 'var', style: `--c:var(--cls-${t.c[i]})` },
             this.stars(t.s[i]),
             h('span', { class: 'sig' }, t.dict.sig[t.sig[i]] || info.name),
             h('div', { class: 'allele' }, `${t.r[i]}→${t.a[i]} `,
@@ -363,7 +363,7 @@ export class UI {
       }
       if (total > shown) body.push(h('p', { class: 'note' }, `…and ${formatPos(total - shown)} more here. Zoom in to separate them.`));
       for (const v of own.slice(0, 6)) {
-        body.push(h('div', { class: 'var', style: '--c:#ffffff' },
+        body.push(h('div', { class: 'var', style: '--c:var(--mark)' },
           h('span', { class: 'sig' }, 'Variant in this genome'),
           h('div', { class: 'allele' }, `${v.r}→${v.a} `, h('span', {}, `${chrom.name}:${formatPos(v.p + 1)} · ${ZYG[v.z]}`)),
           h('p', {}, 'No ClinVar record for this exact change.')));
@@ -388,7 +388,7 @@ export class UI {
       return h('p', { class: 'reads' }, 'Reads: loading…');
     }
     const total = ev.depth + ev.del;
-    const color = DEPTH_HEX[depthBand(ev.depth)];
+    const color = `var(--depth-${depthBand(ev.depth)})`;
     let detail: string;
     if (snv) {
       const n = ev.alt['ACGT'.indexOf(alt)];
@@ -414,15 +414,15 @@ export class UI {
     this.tip.replaceChildren();
     if (p.kind === 'pin') {
       const info = CLASSES[p.cls];
-      this.tip.style.setProperty('--c', info.hex);
+      this.tip.style.setProperty('--c', `var(--cls-${p.cls})`);
       this.tip.append(h('b', {}, p.count > 1 ? `${formatPos(p.count)} × ${info.name}` : info.name),
         h('span', {}, `  ${where}${p.bin > 1 ? ` · ${formatBp(p.bin)} window` : ''}`));
     } else if (p.kind === 'depth') {
-      this.tip.style.setProperty('--c', DEPTH_HEX[depthBand(p.count)]);
+      this.tip.style.setProperty('--c', `var(--depth-${depthBand(p.count)})`);
       this.tip.append(h('b', {}, `Read depth ${p.count}×`),
         h('span', {}, `  ${where}${p.bin > 1 ? ` · mean over ${formatBp(p.bin)}` : ''}`));
     } else {
-      this.tip.style.setProperty('--c', '#fff');
+      this.tip.style.setProperty('--c', 'var(--mark)');
       this.tip.append(h('b', {}, p.count > 1 ? `${formatPos(p.count)} variants in this genome` : 'Variant in this genome'),
         h('span', {}, `  ${where}`));
     }
@@ -588,15 +588,17 @@ export class UI {
       const dot = (hex: string, label: string, ring = false) =>
         h('span', {}, h('i', { class: ring ? 'ring' : '', style: `--c:${hex}` }), label);
       const parts: Child[] = [h('span', {}, h('b', {}, `1 rung = ${bin === 1 ? '1 base pair' : formatBp(bin)}`))];
-      if (bin === 1) 'ACGT'.split('').forEach((ch, i) => parts.push(dot(BASE_HEX[i], ch)));
-      else if (bin <= SEQ_MAX_BIN) parts.push(dot('#ff7a59', 'AT-rich'), dot('#4dc3ff', 'GC-rich'));
-      else parts.push(dot('#a9c6ff', 'chromosome bands'), dot('#ff3d81', 'centromere'));
-      parts.push(dot('#35e0d0', 'forward-strand gene'), dot('#b58bff', 'reverse-strand gene'));
-      if (this.sample) parts.push(dot('#ffffff', 'variant in this genome', true));
+      // Colours by CSS variable (set from config.ts), so the legend follows a change of theme.
+      if (bin === 1) 'ACGT'.split('').forEach((ch, i) => parts.push(dot(`var(--base-${i})`, ch)));
+      else if (bin <= SEQ_MAX_BIN) parts.push(dot('var(--at-rich)', 'AT-rich'), dot('var(--gc-rich)', 'GC-rich'));
+      else parts.push(dot('var(--band-tint)', 'chromosome bands'), dot('var(--centromere)', 'centromere'));
+      parts.push(dot('var(--strand-plus)', 'forward-strand gene'), dot('var(--strand-minus)', 'reverse-strand gene'));
+      if (this.sample) parts.push(dot('var(--mark)', 'variant in this genome', true));
       if (this.reads) {
+        const depth = (i: number) => `var(--depth-${i})`;
         parts.push(bin <= DEPTH_MAX_BIN
-          ? h('span', {}, 'read depth: ', dot(DEPTH_HEX[3], '20× or more'), ' ', dot(DEPTH_HEX[2], '10–19×'), ' ',
-              dot(DEPTH_HEX[1], 'under 10×'), ' ', dot(DEPTH_HEX[0], 'none'))
+          ? h('span', {}, 'read depth: ', dot(depth(3), '20× or more'), ' ', dot(depth(2), '10–19×'), ' ',
+              dot(depth(1), 'under 10×'), ' ', dot(depth(0), 'none'))
           : h('span', {}, 'zoom in for read depth'));
       }
       $('legend').replaceChildren(...parts.filter(Boolean) as Node[]);

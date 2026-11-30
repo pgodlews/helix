@@ -1,13 +1,19 @@
 import * as THREE from 'three/webgpu';
-import { attribute, pass } from 'three/tsl';
+import { attribute, pass, uniform } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
-import { BG, CLASSES, DEPTH_RGB, GROOVE, NATIVE, PITCH, R, RGB, RING_MAX_BIN, S_MAX, depthBand, lin } from './config';
+import {
+  BG, BG_RGB, CLASSES, DEPTH_RGB, DUST, GROOVE, MARK, NATIVE, PITCH, R, RGB, RING_MAX_BIN, STEM, S_MAX,
+  TRAVEL_RUNG, TRAVEL_STRAND, ThemeName, depthBand,
+} from './config';
 import { Genome } from './genome';
 import { Rung, RungFactory } from './rungs';
 import { View } from './view';
 
-const WHITE: RGB = [1, 1, 1];
-const STEM: RGB = lin('#6f7fa8');
+/**
+ * On the light theme nothing glows: there is no bloom, a gain above 1 has nothing to light
+ * up, and a gain below 1 means fainter, which is toward the pale background.
+ */
+let light = false;
 
 /** A pool of instances of one shape, rewritten every frame. */
 class Batch {
@@ -43,9 +49,16 @@ class Batch {
   private put(col: RGB, gain: number): number {
     const i = this.n++;
     const c = this.c;
-    c[i * 3] = col[0] * gain;
-    c[i * 3 + 1] = col[1] * gain;
-    c[i * 3 + 2] = col[2] * gain;
+    if (light) {
+      const g = Math.min(1, gain);
+      c[i * 3] = BG_RGB[0] + (col[0] - BG_RGB[0]) * g;
+      c[i * 3 + 1] = BG_RGB[1] + (col[1] - BG_RGB[1]) * g;
+      c[i * 3 + 2] = BG_RGB[2] + (col[2] - BG_RGB[2]) * g;
+    } else {
+      c[i * 3] = col[0] * gain;
+      c[i * 3 + 1] = col[1] * gain;
+      c[i * 3 + 2] = col[2] * gain;
+    }
     return i * 16;
   }
 
@@ -121,9 +134,8 @@ export interface DrawnRung {
 
 const AXIS_STEP = 0.05;
 const RING_TILT = 0.5;
-/** What the strand looks like in fast travel: one rung colour and one backbone colour. */
-const TRAVEL_RUNG: RGB = lin('#7f8fb8');
-const TRAVEL_STRAND: RGB = lin('#5a6ea8');
+// What the strand looks like in fast travel (one rung colour, one backbone colour) is
+// TRAVEL_RUNG and TRAVEL_STRAND, in config.ts with the other colours.
 function mix(from: RGB, to: RGB, t: number, out: RGB): RGB {
   out[0] = from[0] + (to[0] - from[0]) * t;
   out[1] = from[1] + (to[1] - from[1]) * t;
@@ -135,6 +147,8 @@ const CALM_BELOW = 3;
 const CALM_GONE = 11;
 /** Fog density with the camera at its nearest. */
 const FOG = 0.034;
+/** Fog fades toward the background; toward white it washes colours out, so there is less. */
+const FOG_LIGHT = 0.55;
 
 export class HelixScene {
   readonly renderer: THREE.WebGPURenderer;
@@ -143,6 +157,14 @@ export class HelixScene {
   readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
   private pipeline!: THREE.RenderPipeline;
   private readonly group = new THREE.Group();
+  private theme: ThemeName = 'dark';
+  /** Output with and without the glow; the light theme takes the plain one. */
+  private glowing!: THREE.Node;
+  private plain!: THREE.Node;
+  private readonly emissive = uniform(0.42);
+  private lit!: THREE.Material;
+  private glow!: THREE.Material;
+  private lights!: { hemi: THREE.HemisphereLight; key: THREE.DirectionalLight; rim: THREE.PointLight; warm: THREE.PointLight };
 
   private rungs!: Batch;
   private beads!: Batch;
@@ -237,7 +259,8 @@ export class HelixScene {
     scene.fog = new THREE.FogExp2(BG, FOG / this.pull);
     scene.add(this.group);
 
-    scene.add(new THREE.HemisphereLight(0xc4d6ff, 0x070a14, 1.1));
+    const hemi = new THREE.HemisphereLight(0xc4d6ff, 0x070a14, 1.1);
+    scene.add(hemi);
     const key = new THREE.DirectionalLight(0xffffff, 2.4);
     key.position.set(-5, 9, 11);
     scene.add(key);
@@ -247,13 +270,16 @@ export class HelixScene {
     const warm = new THREE.PointLight(0xff8a5c, 90, 40);
     warm.position.set(-9, -4, 6);
     scene.add(warm);
+    this.lights = { hemi, key, rim, warm };
 
     const aColor = attribute('aColor', 'vec3');
     const lit = new THREE.MeshStandardNodeMaterial({ roughness: 0.34, metalness: 0.2 });
     lit.colorNode = aColor;
-    lit.emissiveNode = aColor.mul(0.42);
+    lit.emissiveNode = aColor.mul(this.emissive);
     const glow = new THREE.MeshBasicNodeMaterial();
     glow.colorNode = aColor;
+    this.lit = lit;
+    this.glow = glow;
 
     const cyl = new THREE.CylinderGeometry(1, 1, 1, 10, 1, false);
     cyl.rotateZ(-Math.PI / 2);
@@ -277,7 +303,55 @@ export class HelixScene {
     this.pipeline = new THREE.RenderPipeline(this.renderer);
     const scenePass = pass(scene, this.camera);
     const color = scenePass.getTextureNode('output');
-    this.pipeline.outputNode = color.add(bloom(color, 0.85, 0.6, 0.72));
+    this.plain = color;
+    this.glowing = color.add(bloom(color, 0.85, 0.6, 0.72));
+    this.pipeline.outputNode = this.glowing;
+    this.applyTheme();
+  }
+
+  /** Follow a change of palette (config.setTheme has already run). */
+  setTheme(name: ThemeName): void {
+    this.theme = name;
+    if (this.pipeline) this.applyTheme();
+  }
+
+  private applyTheme(): void {
+    const isLight = this.theme === 'light';
+    light = isLight;
+    const scene = this.scene;
+    (scene.background as THREE.Color | null)?.set(BG);
+    if (scene.fog instanceof THREE.FogExp2) scene.fog.color.set(BG);
+    this.setPull(this.pull);
+    const { hemi, key, rim, warm } = this.lights;
+    if (isLight) {
+      // Daylight: a bright sky, a pale floor and gentler coloured lights. No tone mapping, so
+      // the background comes out as exactly the page's background.
+      hemi.color.set(0xffffff);
+      hemi.groundColor.set(0x8d99b5);
+      hemi.intensity = 1.0;
+      key.intensity = 1.6;
+      rim.intensity = 50;
+      warm.intensity = 20;
+      this.emissive.value = 0.14;
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1;
+      this.pipeline.outputNode = this.plain;
+    } else {
+      hemi.color.set(0xc4d6ff);
+      hemi.groundColor.set(0x070a14);
+      hemi.intensity = 1.1;
+      key.intensity = 2.4;
+      rim.intensity = 260;
+      warm.intensity = 90;
+      this.emissive.value = 0.42;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.05;
+      this.pipeline.outputNode = this.glowing;
+    }
+    // Pins are flat glowing points on the dark theme; on the light one they are lit, so they
+    // keep their shape against the background.
+    this.orbs.mesh.material = isLight ? this.lit : this.glow;
+    this.pipeline.needsUpdate = true;
   }
 
   /** Point the renderer at a genome. Called again when the page switches genome build. */
@@ -313,7 +387,7 @@ export class HelixScene {
   setPull(pull: number): void {
     this.pull = pull;
     const fog = this.scene.fog;
-    if (fog instanceof THREE.FogExp2) fog.density = FOG / pull;
+    if (fog instanceof THREE.FogExp2) fog.density = (FOG * (this.theme === 'light' ? FOG_LIGHT : 1)) / pull;
     this.camera.position.set(0, 3.1 * pull, 14.4 * pull);
     this.camera.lookAt(0, -0.25, -2.2);
     this.camera.updateProjectionMatrix();
@@ -561,7 +635,7 @@ export class HelixScene {
               rings.ring(cx, 0, cz, rtx, rtz, (1.66 + 0.16 * pulse) * weight * e * calm, col, 0.9);
               if (weight > 0.5) this.addPick(cx, 1.5, cz, chrom.index, bin, i, -1, rung.sample);
             } else if (bin <= RING_MAX_BIN) {
-              const col = rung.sampleClass >= 0 ? CLASSES[rung.sampleClass].rgb : WHITE;
+              const col = rung.sampleClass >= 0 ? CLASSES[rung.sampleClass].rgb : MARK;
               rings.ring(cx, 0, cz, rtx, rtz, 1.3 * weight * e * calm, col, rung.sampleClass >= 0 ? 1.3 : 0.75);
               if (weight > 0.5) this.addPick(cx, 1.3, cz, chrom.index, bin, i, -1, rung.sample);
             }
@@ -588,11 +662,11 @@ export class HelixScene {
       const s = (this.marker.g + 0.5 - view.center) / bpu;
       if (Math.abs(s) < sMax) {
         const p = this.axis(s);
-        const col = this.marker.cls >= 0 ? CLASSES[this.marker.cls].rgb : WHITE;
+        const col = this.marker.cls >= 0 ? CLASSES[this.marker.cls].rgb : MARK;
         const grow = 1.9 + 0.22 * pulse;
         const tx = Math.cos(p.a + RING_TILT), tz = -Math.sin(p.a + RING_TILT);
         rings.ring(p.x, 0, p.z, tx, tz, grow / Math.sqrt(k), col, 2.6);
-        rings.ring(p.x, 0, p.z, tx, tz, (grow + 0.35) / Math.sqrt(k), WHITE, 0.8);
+        rings.ring(p.x, 0, p.z, tx, tz, (grow + 0.35) / Math.sqrt(k), MARK, 0.8);
       }
     }
     if (this.hover && this.hover.kind === 'pin') {
@@ -601,7 +675,7 @@ export class HelixScene {
         const o = i * 5;
         if (this.pickInfo[o] === this.hover.chrom && this.pickInfo[o + 1] === this.hover.bin &&
             this.pickInfo[o + 2] === this.hover.index && this.pickInfo[o + 3] === this.hover.cls) {
-          orbs.ball(this.pickPos[i * 3], this.pickPos[i * 3 + 1], this.pickPos[i * 3 + 2], 0.3 / k, WHITE, 0.55);
+          orbs.ball(this.pickPos[i * 3], this.pickPos[i * 3 + 1], this.pickPos[i * 3 + 2], 0.3 / k, MARK, 0.55);
           break;
         }
       }
@@ -612,7 +686,7 @@ export class HelixScene {
     const dust = this.dust;
     dust.begin();
     const m = this.motes;
-    const tint: RGB = [0.45, 0.62, 1];
+    const tint = DUST;
     for (let i = 0; i < 700; i++) {
       const depth = 0.4 + (m[i * 5 + 2] + 46) / 60;
       let x = m[i * 5] - this.dustShift * depth + Math.sin(time * 0.07 + m[i * 5 + 4]) * 0.6;

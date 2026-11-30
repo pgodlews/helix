@@ -1,6 +1,6 @@
 import {
   AT_RICH, BACKBONE_IDLE, BAND_TINT, BASE_RGB, CENTROMERE, CLASS_PRIORITY, COMPLEMENT, GAP, GC_RICH,
-  RGB, RING_MAX_BIN, SEQ_MAX_BIN, STAIN, STRAND_MINUS, STRAND_PLUS, VARIABLE,
+  RGB, RING_MAX_BIN, SEQ_MAX_BIN, STAIN, STRAND_MINUS, STRAND_PLUS, VARIABLE, fade,
 } from './config';
 import { Data, Gene, SampleSource } from './data';
 import { Chrom, lowerBound } from './genome';
@@ -42,12 +42,13 @@ export interface Rung {
 }
 
 const NOTABLE = [true, true, false, false, false, true, true, true, false];
-const mix = (x: RGB, y: RGB, t: number, gain = 1): RGB => [
-  (x[0] + (y[0] - x[0]) * t) * gain,
-  (x[1] + (y[1] - x[1]) * t) * gain,
-  (x[2] + (y[2] - x[2]) * t) * gain,
-];
-const scale = (x: RGB, g: number): RGB => [x[0] * g, x[1] * g, x[2] * g];
+// Strength (gain) goes through fade, so "fainter" means toward the background on either theme.
+const mix = (x: RGB, y: RGB, t: number, gain = 1): RGB => fade([
+  x[0] + (y[0] - x[0]) * t,
+  x[1] + (y[1] - x[1]) * t,
+  x[2] + (y[2] - x[2]) * t,
+], gain);
+const scale = (x: RGB, g: number): RGB => fade(x, g);
 
 /** How strongly a strand's backbone lights up over [start, end): 0 none .. 3 coding exon. */
 function geneLevel(genes: Gene[], strand: 1 | -1, start: number, end: number, fine: boolean): number {

@@ -1,4 +1,6 @@
-import { BASE_CHAR, BASE_HEX, CLASSES, COMPLEMENT, R, STAIN } from './config';
+import {
+  BASE_CHAR, BASE_HEX, CENTROMERE_HEX, CLASSES, COMPLEMENT, MARK_HEX, R, STAIN, STRAND_MINUS_HEX, STRAND_PLUS_HEX, theme,
+} from './config';
 import { ReadSource } from './reads';
 import { Data, SampleSource } from './data';
 import { formatBp, formatPos } from './genome';
@@ -7,6 +9,47 @@ import { View } from './view';
 
 const FONT = '"Inter", "SF Pro Text", system-ui, sans-serif';
 const MONO = '"JetBrains Mono", "SF Mono", ui-monospace, monospace';
+
+/** Ink for text and marks drawn over the scene and on the minimap, per theme. */
+const INKS = {
+  dark: {
+    text: '#e8eeff',
+    soft: 'rgba(200,214,245,0.8)',
+    boundary: 'rgba(255,255,255,0.3)',
+    tick: 'rgba(190,205,235,0.6)',
+    tickLine: 'rgba(190,205,235,0.3)',
+    chromName: 'rgba(215,226,250,0.85)',
+    /** Behind labels, and the outline round letters, so they read over the strand. */
+    pill: 'rgba(4,6,12,0.84)',
+    outline: 'rgba(4,6,12,0.9)',
+    bar: '#26314d',
+    variable: '#6a58c9',
+    skyline: 'rgba(255,70,100,0.9)',
+    label: 'rgba(200,214,245,0.75)',
+    window: 'rgba(255,255,255,0.14)',
+    /** Bands: grey level at stain 0 and per unit of stain. */
+    band: [40, 150],
+  },
+  light: {
+    text: '#141b2e',
+    soft: 'rgba(50,62,95,0.85)',
+    boundary: 'rgba(20,30,60,0.28)',
+    tick: 'rgba(60,72,105,0.78)',
+    tickLine: 'rgba(60,72,105,0.35)',
+    chromName: 'rgba(30,40,70,0.85)',
+    pill: 'rgba(255,255,255,0.9)',
+    outline: 'rgba(255,255,255,0.92)',
+    bar: '#cfd6e3',
+    variable: '#8f7ee0',
+    skyline: 'rgba(217,20,63,0.85)',
+    label: 'rgba(60,72,105,0.8)',
+    window: 'rgba(31,99,201,0.12)',
+    band: [104, 132],
+  },
+};
+const ink = () => INKS[theme()];
+/** '#rrggbb' to 'r,g,b', for rgba() with an alpha of our own. */
+const triple = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',');
 
 /** Text drawn over the 3D scene: gene names, base letters, a coordinate ruler. */
 export class Overlay {
@@ -78,7 +121,7 @@ export class Overlay {
     for (const chrom of genome.chroms) {
       if (chrom.index === 0 || chrom.offset < g0 || chrom.offset > g1) continue;
       if (!this.at(chrom.offset, 0, this.p)) continue;
-      ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+      ctx.strokeStyle = ink().boundary;
       ctx.setLineDash([3, 4]);
       ctx.beginPath();
       ctx.moveTo(this.p.x, axisY - rpx * 1.9);
@@ -97,15 +140,15 @@ export class Overlay {
     const genome = this.data.genome;
     ctx.font = `500 10.5px ${MONO}`;
     ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(190,205,235,0.6)';
-    ctx.strokeStyle = 'rgba(190,205,235,0.3)';
+    ctx.fillStyle = ink().tick;
+    ctx.strokeStyle = ink().tickLine;
     ctx.lineWidth = 1;
     const first = genome.locate(Math.max(g0, 0));
     const last = genome.locate(Math.min(g1, genome.total - 1));
     if (first.chrom !== last.chrom) {
       // Several chromosomes in view: name them instead of numbering positions.
       ctx.font = `700 12px ${FONT}`;
-      ctx.fillStyle = 'rgba(215,226,250,0.85)';
+      ctx.fillStyle = ink().chromName;
       for (let ci = first.chrom.index; ci <= last.chrom.index; ci++) {
         const chrom = genome.chroms[ci];
         const a = Math.max(g0, chrom.offset);
@@ -180,13 +223,13 @@ export class Overlay {
       if (taken.some(([a, b, r]) => r === row && cx + tw / 2 > a && cx - tw / 2 < b)) continue;
       taken.push([cx - tw / 2, cx + tw / 2, row]);
       const y = it.y + row * (rpx * 1.75 + 12);
-      const color = it.strand > 0 ? '53,224,208' : '181,139,255';
+      const color = triple(it.strand > 0 ? STRAND_PLUS_HEX : STRAND_MINUS_HEX);
       ctx.strokeStyle = `rgba(${color},0.55)`;
       ctx.beginPath();
       ctx.moveTo(it.x0, y);
       ctx.lineTo(it.x1, y);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(4,6,12,0.82)';
+      ctx.fillStyle = ink().pill;
       const ty = y + row * 13;
       ctx.beginPath();
       ctx.roundRect(cx - tw / 2, ty - 10, tw, 20, 10);
@@ -212,15 +255,15 @@ export class Overlay {
       ev.alt.forEach((n, i) => {
         if (n >= 3 && n / total >= 0.15) parts.push([`${BASE_CHAR[i]} ${n}/${total}`, BASE_HEX[i]]);
       });
-      if (ev.del >= 3 && ev.del / total >= 0.15) parts.push([`del ${ev.del}/${total}`, '#e8eeff']);
-      if (ev.ins >= 3 && ev.ins / total >= 0.15) parts.push([`ins ${ev.ins}/${total}`, '#e8eeff']);
+      if (ev.del >= 3 && ev.del / total >= 0.15) parts.push([`del ${ev.del}/${total}`, ink().text]);
+      if (ev.ins >= 3 && ev.ins / total >= 0.15) parts.push([`ins ${ev.ins}/${total}`, ink().text]);
       if (!parts.length) continue;
       const a = this.scene.axis(d.s);
       this.scene.project(a.x, this.scene.depthFloor + this.scene.barHeight(ev.depth), a.z, this.p);
       parts.forEach(([text, color], i) => {
         const y = this.p.y - 9 - i * 14;
         ctx.lineWidth = 3;
-        ctx.strokeStyle = 'rgba(4,6,12,0.9)';
+        ctx.strokeStyle = ink().outline;
         ctx.strokeText(text, this.p.x, y);
         ctx.fillStyle = color;
         ctx.fillText(text, this.p.x, y);
@@ -242,7 +285,7 @@ export class Overlay {
       const size = Math.min(17, Math.max(9.5, gap * 0.62));
       ctx.font = `700 ${size}px ${MONO}`;
       ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(4,6,12,0.9)';
+      ctx.strokeStyle = ink().outline;
       for (const d of drawn) {
         const b = d.rung.base;
         if (b < 0) continue;
@@ -275,7 +318,7 @@ export class Overlay {
           if (g) {
             const a = this.scene.axis(d.s);
             this.scene.project(a.x, R * 1.5, a.z, this.p);
-            ctx.fillStyle = 'rgba(200,214,245,0.8)';
+            ctx.fillStyle = ink().soft;
             ctx.fillText(g, this.p.x, this.p.y - 8);
           }
           continue;
@@ -291,8 +334,8 @@ export class Overlay {
         this.scene.project(a.x, R * 1.62, a.z, this.p);
         const text = labels.join(' · ');
         const tw = ctx.measureText(text).width + 16;
-        const color = d.rung.sampleClass >= 0 ? CLASSES[d.rung.sampleClass].hex : '#ffffff';
-        ctx.fillStyle = 'rgba(4,6,12,0.85)';
+        const color = d.rung.sampleClass >= 0 ? CLASSES[d.rung.sampleClass].hex : MARK_HEX;
+        ctx.fillStyle = ink().pill;
         ctx.beginPath();
         ctx.roundRect(this.p.x - tw / 2, this.p.y - 22, tw, 20, 10);
         ctx.fill();
@@ -393,10 +436,17 @@ export class Minimap {
     return chrom.offset + t * chrom.length;
   }
 
+  /** The colours changed: draw the strips again. */
+  retheme(): void {
+    this.base = null;
+    this.lastKey = '';
+  }
+
   private bandColor(stain: string): string {
-    if (stain === 'acen') return '#ff3d81';
-    if (stain === 'gvar' || stain === 'stalk') return '#6a58c9';
-    const v = Math.round(40 + (STAIN[stain] ?? 0.6) * 150);
+    if (stain === 'acen') return CENTROMERE_HEX;
+    if (stain === 'gvar' || stain === 'stalk') return ink().variable;
+    const [v0, dv] = ink().band;
+    const v = Math.round(v0 + (STAIN[stain] ?? 0.6) * dv);
     return `rgb(${v - 14},${v},${Math.min(255, v + 34)})`;
   }
 
@@ -418,7 +468,7 @@ export class Minimap {
       ctx.beginPath();
       ctx.roundRect(x, 16, w, 9, 4.5);
       ctx.clip();
-      ctx.fillStyle = '#26314d';
+      ctx.fillStyle = ink().bar;
       ctx.fillRect(x, 16, w, 9);
       for (const band of this.data.bands[i]) {
         ctx.fillStyle = this.bandColor(band.stain);
@@ -437,12 +487,12 @@ export class Minimap {
         sums[col] += n;
       }
       for (const v of sums) max = Math.max(max, v);
-      ctx.fillStyle = 'rgba(255,70,100,0.9)';
+      ctx.fillStyle = ink().skyline;
       for (let col = 0; col < cols; col++) {
         const hgt = Math.sqrt(sums[col] / 2500) * 13;
         if (hgt > 0.3) ctx.fillRect(x + col, 14 - Math.min(13, hgt), 1, Math.min(13, hgt));
       }
-      ctx.fillStyle = 'rgba(200,214,245,0.75)';
+      ctx.fillStyle = ink().label;
       if (w > 11) ctx.fillText(chrom.name.slice(3), x + w / 2, 37);
     });
     // The loaded genome's notable findings
@@ -474,8 +524,8 @@ export class Minimap {
     const mark = (x0: number, x1: number, y: number, h: number) => {
       const w = Math.max(3, x1 - x0);
       const x = (x0 + x1) / 2 - w / 2;
-      ctx.fillStyle = 'rgba(255,255,255,0.14)';
-      ctx.strokeStyle = '#ffffff';
+      ctx.fillStyle = ink().window;
+      ctx.strokeStyle = MARK_HEX;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.roundRect(x, y, w, h, 3);
@@ -496,13 +546,13 @@ export class Minimap {
     const w = this.width - x0;
     ctx.font = `700 12px ${FONT}`;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#e8eeff';
+    ctx.fillStyle = ink().text;
     ctx.fillText(chrom.name, 0, 65);
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(x0, 54, w, 14, 7);
     ctx.clip();
-    ctx.fillStyle = '#26314d';
+    ctx.fillStyle = ink().bar;
     ctx.fillRect(x0, 54, w, 14);
     ctx.font = `600 9px ${FONT}`;
     ctx.textAlign = 'center';
@@ -512,7 +562,7 @@ export class Minimap {
       ctx.fillStyle = this.bandColor(band.stain);
       ctx.fillRect(bx, 54, Math.max(0.5, bw - 0.5), 14);
       if (bw > 30) {
-        ctx.fillStyle = (STAIN[band.stain] ?? 0.6) > 0.55 ? '#0b1020' : '#e8eeff';
+        ctx.fillStyle = (STAIN[band.stain] ?? 0.6) > 0.55 ? '#0b1020' : '#eef2fb';
         ctx.fillText(band.name, bx + bw / 2, 64.5);
       }
     }

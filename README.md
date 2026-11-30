@@ -188,6 +188,7 @@ The MIT licence below covers this code, not the data it downloads.
 | `?assembly=GRCh37` | start on GRCh37 |
 | `?cram=URL` | lay read depth from a CRAM served over HTTP with range support; its index is taken from `URL.crai` or `&crai=` |
 | `?watermark` | keep the watermark on whatever is loaded; `?watermark=text` sets the wording |
+| `?theme=light` | light or dark theme for this visit, whatever was chosen before (`?theme=dark`) |
 
 A `PLACE` is anything the search box takes: a gene (`BRCA2`), a chromosome (`chr7`), a position
 (`chr7:117559590`), a range (`chr7:117559590-117560000`), or the position-and-span form the hash
@@ -198,6 +199,9 @@ Changing the hash while the page is open (a link on the same page, or an edited 
 there from the current view rather than cutting to it.
 
 Keys: arrows pan and zoom, `/` focuses search, `Esc` closes the card.
+
+The page comes in a dark and a light theme. It follows the system setting until you pick one
+with the button beside the search box; that choice is remembered in this browser.
 
 ## Limits worth knowing
 
