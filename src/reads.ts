@@ -177,6 +177,9 @@ export class ReadSource {
     const records = await this.file.getRecordsForRange(this.names.get(chrom.name)!, start, end);
     const cover = new Int32Array(n + 1);
     const out = new Uint16Array(n * FIELDS);
+    // Reads that skip a base (N in the CIGAR: an intron in RNA alignments) do not cover it, as
+    // in samtools depth, but they are not deletions either, so they are kept apart.
+    const skipped = new Uint16Array(n);
     const bump = (p: number, field: number) => {
       const at = (p - start) * FIELDS + field;
       if (out[at] < 65535) out[at]++;
@@ -192,9 +195,12 @@ export class ReadSource {
         if (code === RF_SUBST) {
           const base = 'ACGT'.indexOf(bases);
           if (base >= 0 && pos >= start && pos < end) bump(pos, 1 + base);
-        } else if (code === RF_DELETION || code === RF_REF_SKIP) {
+        } else if (code === RF_DELETION) {
           const to = Math.min(pos + length, end);
           for (let p = Math.max(pos, start); p < to; p++) bump(p, 5);
+        } else if (code === RF_REF_SKIP) {
+          const to = Math.min(pos + length, end);
+          for (let p = Math.max(pos, start); p < to; p++) if (skipped[p - start] < 65535) skipped[p - start]++;
         } else if (code === RF_INSERTION) {
           if (pos >= start && pos < end) bump(pos, 6);
         }
@@ -204,7 +210,7 @@ export class ReadSource {
     let sum = 0;
     for (let p = 0; p < n; p++) {
       run += cover[p];
-      const depth = Math.min(65535, Math.max(0, run - out[p * FIELDS + 5]));
+      const depth = Math.min(65535, Math.max(0, run - out[p * FIELDS + 5] - skipped[p]));
       out[p * FIELDS] = depth;
       sum += depth;
     }

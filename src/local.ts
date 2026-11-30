@@ -1,4 +1,6 @@
+import { CV_HIDDEN, CV_UNKNOWN } from './claims';
 import { Data, Hit, SampleDetail, SampleLite, SampleSource } from './data';
+import { NO_COPY } from './genotype';
 import { Chrom, lowerBound } from './genome';
 import type { FromWorker, LocalChrom, Parsed, Sniffed, ToWorker } from './loader.worker';
 
@@ -56,6 +58,7 @@ export class LocalSample implements SampleSource {
   readonly note: string;
   readonly variants: number;
   readonly local = true;
+  readonly sitesOnly: boolean;
   /** Clinical classifications stay hidden until the visitor asks to see them. */
   revealed = false;
   private readonly byName = new Map<string, LocalChrom>();
@@ -69,12 +72,18 @@ export class LocalSample implements SampleSource {
     this.label = name;
     this.variants = parsed.variants;
     this.matched = parsed.matched;
+    this.sitesOnly = parsed.sitesOnly;
     const kind = info.format === 'vcf' ? 'VCF' : info.format === '23andme' ? '23andMe raw data'
       : info.format === 'ancestry' ? 'AncestryDNA raw data' : 'genotype table';
-    this.note = info.format === 'vcf'
+    const unchecked = parsed.unmatched.length
+      ? ` ClinVar could not be loaded for ${parsed.unmatched.join(', ')}, so matches there are unknown.` : '';
+    this.note = (parsed.sitesOnly
+      ? `${kind} with no sample column: it lists alleles but not who carries them. Read in your browser; nothing was uploaded.`
+      : info.format === 'vcf'
       ? `${kind}, read in your browser. Nothing was uploaded.`
       : `${kind}: ${parsed.sites.toLocaleString('en-US')} sites genotyped, a few hundredths of a percent of the genome. `
-        + 'Only sites that ClinVar also lists can be told apart from the reference. Read in your browser; nothing was uploaded.';
+        + 'Only sites that ClinVar also lists can be told apart from the reference. Read in your browser; nothing was uploaded.')
+      + unchecked;
     for (const c of parsed.chroms) {
       this.byName.set(c.name, c);
       // A copy of the flags without the classification bits, for before the reveal.
@@ -122,6 +131,9 @@ export class LocalSample implements SampleSource {
     if (tile) return tile;
     const size = this.data.meta.tile;
     tile = { p: [], r: [], a: [], n: [], z: [], cv: [] };
+    // Before the reveal, every variant's match state is hidden, matched or not; where ClinVar
+    // could not be loaded, it is unknown. Only then does 0 mean "checked, no record".
+    const state = (i: number) => (!this.revealed ? CV_HIDDEN : c.unmatched ? CV_UNKNOWN : c.flags[i] >> 3 ? 1 : 0);
     const end = lowerBound(c.pos, (mb + 1) * size);
     for (let i = lowerBound(c.pos, mb * size); i < end; i++) {
       const [ref, alt] = this.alleles(c, i);
@@ -130,7 +142,7 @@ export class LocalSample implements SampleSource {
       tile.a.push(short(alt));
       tile.n.push(ref.length);
       tile.z.push(c.flags[i] & 3);
-      tile.cv.push(this.revealed && c.flags[i] >> 3 ? 1 : 0);
+      tile.cv.push(state(i));
     }
     if (this.tiles.size > 64) this.tiles.clear();
     this.tiles.set(key, tile);
@@ -145,6 +157,7 @@ export class LocalSample implements SampleSource {
     if (i >= c.sitesPos.length || c.sitesPos[i] !== pos) return null;
     const g = c.sitesGeno![i];
     const ch = (x: number) => (x < 4 ? 'ACGT'[x] : '–');
-    return `${ch(g >> 3)}/${ch(g & 7)}`;
+    // A haploid call has one allele.
+    return (g & 7) === NO_COPY ? ch(g >> 3) : `${ch(g >> 3)}/${ch(g & 7)}`;
   }
 }

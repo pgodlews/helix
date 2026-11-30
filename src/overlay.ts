@@ -1,6 +1,7 @@
 import {
   BASE_CHAR, BASE_HEX, CENTROMERE_HEX, CLASSES, COMPLEMENT, MARK_HEX, R, STAIN, STRAND_MINUS_HEX, STRAND_PLUS_HEX, theme,
 } from './config';
+import { ZYG_SHORT } from './genotype';
 import { ReadSource } from './reads';
 import { Data, SampleSource } from './data';
 import { formatBp, formatPos } from './genome';
@@ -327,7 +328,8 @@ export class Overlay {
         if (!tile) continue;
         const labels: string[] = [];
         for (let i = tile.p.indexOf(d.index); i >= 0 && tile.p[i] === d.index; i++) {
-          labels.push(`${tile.r[i]}→${tile.a[i]} ${tile.z[i] === 2 ? 'hom' : 'het'}`);
+          const zyg = sample.sitesOnly ? '' : ZYG_SHORT[tile.z[i]];
+          labels.push(`${tile.r[i]}→${tile.a[i]}${zyg ? ` ${zyg}` : ''}`);
         }
         if (!labels.length) continue;
         const a = this.scene.axis(d.s);

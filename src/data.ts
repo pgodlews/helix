@@ -53,12 +53,14 @@ export interface ClinvarDetail {
   mc: number[];
   rs: string[];
   dict: { sig: string[]; g: string[]; d: string[]; mc: string[] };
+  /** Set when the tile could not be loaded (as opposed to there being no records here). */
+  failed?: boolean;
 }
 
 /** One genome's variants on a chromosome. Sorted by position. */
 export interface SampleLite {
   pos: Uint32Array;
-  /** zygosity (1 het, 2 hom) | snv << 2 | (clinvar class + 1) << 3 */
+  /** zygosity (genotype.ts: 0 not stated, 1 het, 2 hom, 3 haploid) | snv << 2 | (clinvar class + 1) << 3 */
   flags: Uint8Array;
 }
 
@@ -68,7 +70,7 @@ export interface SampleDetail {
   a: string[];
   n: number[];
   z: number[];
-  /** ClinVar variation id of the matching record, or 0. */
+  /** ClinVar variation id (or 1) of the matching record; 0 if checked and none; or CV_HIDDEN, CV_UNKNOWN. */
   cv: number[];
 }
 
@@ -106,6 +108,8 @@ export interface SampleSource {
   revealed?: boolean;
   /** Array files: the genotype read at a position, or null where the chip has no probe. */
   genotype?(chrom: Chrom, pos: number): string | null;
+  /** A VCF with no sample column: it lists alleles but says nothing about anyone carrying them. */
+  readonly sitesOnly?: boolean;
 }
 
 /** Cache for resources that load in the background and are polled by the render loop. */
@@ -114,7 +118,7 @@ class Lazy<V> {
   constructor(
     private readonly load: (key: string) => Promise<V>,
     private readonly done: () => void,
-    private readonly fallback: (key: string) => V,
+    private readonly fallback: (key: string, error: unknown) => V,
   ) {}
 
   get(key: string): V | null {
@@ -122,7 +126,7 @@ class Lazy<V> {
     if (hit !== undefined) return hit;
     this.map.set(key, null);
     this.load(key)
-      .catch(() => this.fallback(key))
+      .catch((e) => this.fallback(key, e))
       .then((v) => {
         this.map.set(key, v);
         this.done();
@@ -131,12 +135,16 @@ class Lazy<V> {
   }
 }
 
+/** The server has no such file, which for tiles means there is nothing there. Any other error is a failure. */
+class Missing extends Error {}
+
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
+  if (res.status === 404) throw new Missing(`${url}: 404`);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   // A dev server answers unknown paths with the HTML shell; treat that as missing.
   const type = res.headers.get('content-type') ?? '';
-  if (type.includes('text/html')) throw new Error(`${url}: missing`);
+  if (type.includes('text/html')) throw new Missing(`${url}: missing`);
   return res.json() as Promise<T>;
 }
 
@@ -154,6 +162,8 @@ const EMPTY_DETAIL: ClinvarDetail = {
   p: [], r: [], a: [], n: [], id: [], c: [], s: [], sig: [], g: [], d: [], mc: [], rs: [],
   dict: { sig: [], g: [], d: [], mc: [] },
 };
+/** A detail tile that should exist but could not be loaded. */
+const FAILED_DETAIL: ClinvarDetail = { ...EMPTY_DETAIL, failed: true };
 const EMPTY_SAMPLE_DETAIL: SampleDetail = { p: [], r: [], a: [], n: [], z: [], cv: [] };
 
 const GENE_BUCKET = 500_000;
@@ -189,7 +199,9 @@ export class Data {
       };
     }, bump, () => EMPTY_CLINVAR);
     this.detail = new Lazy((key) => getJson<ClinvarDetail>(`${this.base}/clinvar/detail/${key}.json`),
-      bump, () => EMPTY_DETAIL);
+      // Only megabases with records have a tile, so a missing one is empty; any other error
+      // means the records here are unknown, which the card must not present as "none".
+      bump, (_key, e) => (e instanceof Missing ? EMPTY_DETAIL : FAILED_DETAIL));
   }
 
   async init(): Promise<void> {

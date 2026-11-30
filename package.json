@@ -11,7 +11,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "start": "node tools/serve.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts && python3 -m unittest discover -s test -p 'test_*.py'"
   },
   "dependencies": {
     "@gmod/cram": "^14.5.0",

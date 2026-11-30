@@ -1,5 +1,7 @@
 import { CLASSES, SEQ_MAX_BIN, depthBand } from './config';
+import { evidenceText, lookupText } from './claims';
 import { ClinvarDetail, Data, Hit, SampleSource } from './data';
+import { ZYG_LONG, ZYG_SHORT, changeKind } from './genotype';
 import { Chrom, formatBp, formatPos } from './genome';
 import { HelixScene, Picked } from './helix';
 import { DEPTH_MAX_BIN, ReadSource } from './reads';
@@ -26,7 +28,7 @@ function h<K extends keyof HTMLElementTagNameMap>(
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const NOTABLE_ORDER = [0, 1, 6, 7, 5];
-const ZYG = ['', 'heterozygous', 'homozygous'];
+const ZYG = ZYG_LONG;
 
 /** Things the panels ask the application to do. */
 export interface Actions {
@@ -197,7 +199,7 @@ export class UI {
       return;
     }
     root.append(h('header', {},
-      h('h2', {}, 'In this genome', h('small', {}, `${formatPos(sample.variants)} variants`)),
+      h('h2', {}, sample.sitesOnly ? 'In this file' : 'In this genome', h('small', {}, `${formatPos(sample.variants)} variants`)),
       h('div', { class: 'who' }, sample.label),
       h('div', { class: 'note' }, sample.note)));
     const list = h('div', { class: 'list' });
@@ -267,9 +269,14 @@ export class UI {
     });
   }
 
+  /** The tag on a ClinVar record that the loaded file also has. */
+  private carriedLabel(zyg: number): string {
+    return this.sample?.sitesOnly ? 'Listed in this file' : `In this genome · ${ZYG[zyg]}`;
+  }
+
   private hitRow(hit: Hit): HTMLElement {
     return h('button', { class: 'hit', type: 'button', onclick: () => this.goToHit(hit) },
-      h('span', { class: 'z' }, hit.zyg === 2 ? 'hom' : 'het'),
+      h('span', { class: 'z' }, this.sample?.sitesOnly ? 'listed' : ZYG_SHORT[hit.zyg] || '?'),
       h('b', {}, hit.gene || hit.chrom),
       ` ${hit.ref}→${hit.alt}`,
       h('small', {}, hit.cond || hit.sig || `${hit.chrom}:${formatPos(hit.pos + 1)}`));
@@ -321,15 +328,15 @@ export class UI {
       }
       // What the loaded genome has in this window, keyed by position and alleles.
       const carried = new Map<string, number>();
-      const own: { p: number; r: string; a: string; z: number }[] = [];
+      const own: { p: number; r: string; a: string; z: number; cv: number }[] = [];
       if (this.sample) {
         for (let mb = Math.floor(start / tileSize); mb <= Math.floor((end - 1) / tileSize); mb++) {
           const t = this.sample.detail(chrom, mb);
           if (!t) continue;
           t.p.forEach((p, i) => {
             if (p < start || p >= end) return;
-            if (t.cv[i]) carried.set(`${p}:${t.r[i]}>${t.a[i]}`, t.z[i]);
-            else own.push({ p, r: t.r[i], a: t.a[i], z: t.z[i] });
+            if (t.cv[i] > 0) carried.set(`${p}:${t.r[i]}>${t.a[i]}`, t.z[i]);
+            else own.push({ p, r: t.r[i], a: t.a[i], z: t.z[i], cv: t.cv[i] });
           });
         }
       }
@@ -358,15 +365,22 @@ export class UI {
               h('a', { href: `https://www.ncbi.nlm.nih.gov/clinvar/variation/${t.id[i]}/`, target: '_blank', rel: 'noopener' },
                 'ClinVar ↗')),
             this.readLine(chrom, p, t.r[i], t.a[i], t.n[i]),
-            z !== undefined ? h('span', { class: 'carried' }, `In this genome · ${ZYG[z]}`) : null));
+            z !== undefined ? h('span', { class: 'carried' }, this.carriedLabel(z)) : null));
         });
       }
       if (total > shown) body.push(h('p', { class: 'note' }, `…and ${formatPos(total - shown)} more here. Zoom in to separate them.`));
+      // "No record" is said only when ClinVar was actually checked for this variant and its
+      // records here loaded; hidden and unknown are said as such.
+      const clinvarFailed = (tiles as ClinvarDetail[]).some((t) => t.failed);
+      if (clinvarFailed) body.push(h('p', { class: 'note' }, 'Some ClinVar records here could not be loaded.'));
       for (const v of own.slice(0, 6)) {
+        const lookup = lookupText(v.cv, clinvarFailed);
+        const sitesOnly = this.sample?.sitesOnly;
         body.push(h('div', { class: 'var', style: '--c:var(--mark)' },
-          h('span', { class: 'sig' }, 'Variant in this genome'),
-          h('div', { class: 'allele' }, `${v.r}→${v.a} `, h('span', {}, `${chrom.name}:${formatPos(v.p + 1)} · ${ZYG[v.z]}`)),
-          h('p', {}, 'No ClinVar record for this exact change.')));
+          h('span', { class: 'sig' }, sitesOnly ? 'Listed in this file' : 'Variant in this genome'),
+          h('div', { class: 'allele' }, `${v.r}→${v.a} `,
+            h('span', {}, `${chrom.name}:${formatPos(v.p + 1)}${sitesOnly ? '' : ` · ${ZYG[v.z]}`}`)),
+          h('p', {}, lookup)));
       }
       if (!total && !own.length) body.push(h('p', { class: 'note' }, 'Nothing here matches the current filters.'));
       this.card.replaceChildren(...body.filter(Boolean) as Node[]);
@@ -379,9 +393,10 @@ export class UI {
   private readLine(chrom: Chrom, pos: number, ref: string, alt: string, refLength: number): HTMLElement | null {
     const reads = this.reads;
     if (!reads || !reads.covers(chrom)) return null;
-    const snv = refLength === 1 && alt.length === 1 && 'ACGT'.includes(alt);
+    const kind = changeKind(ref, alt, refLength);
+    const snv = kind === 'snv';
     // An indel's alleles start one base after the anchor base the record is written at.
-    const at = snv ? pos : pos + 1;
+    const at = snv || kind === 'other' ? pos : pos + 1;
     const ev = reads.at(chrom, at);
     if (!ev) {
       reads.ensure(chrom, at);
@@ -389,16 +404,7 @@ export class UI {
     }
     const total = ev.depth + ev.del;
     const color = `var(--depth-${depthBand(ev.depth)})`;
-    let detail: string;
-    if (snv) {
-      const n = ev.alt['ACGT'.indexOf(alt)];
-      const other = ev.alt.reduce((x, y) => x + y, 0) - n;
-      detail = `${ref} ${ev.depth - n - other} · ${alt} ${n}${other ? ` · other ${other}` : ''}`;
-    } else if (refLength > alt.length) {
-      detail = `${ev.del} of ${total} show a deletion here`;
-    } else {
-      detail = `${ev.ins} of ${total} show an insertion here`;
-    }
+    const detail = evidenceText(kind, ref, alt, ev);
     return h('p', { class: 'reads' }, h('b', { style: `color:${color}` }, `Reads: ${total} deep`), ` · ${detail}`);
   }
 
@@ -423,7 +429,8 @@ export class UI {
         h('span', {}, `  ${where}${p.bin > 1 ? ` · mean over ${formatBp(p.bin)}` : ''}`));
     } else {
       this.tip.style.setProperty('--c', 'var(--mark)');
-      this.tip.append(h('b', {}, p.count > 1 ? `${formatPos(p.count)} variants in this genome` : 'Variant in this genome'),
+      const where = this.sample?.sitesOnly ? 'in this file' : 'in this genome';
+      this.tip.append(h('b', {}, p.count > 1 ? `${formatPos(p.count)} variants ${where}` : `Variant ${where}`),
         h('span', {}, `  ${where}`));
     }
     this.tip.style.left = `${p.x}px`;
@@ -593,7 +600,7 @@ export class UI {
       else if (bin <= SEQ_MAX_BIN) parts.push(dot('var(--at-rich)', 'AT-rich'), dot('var(--gc-rich)', 'GC-rich'));
       else parts.push(dot('var(--band-tint)', 'chromosome bands'), dot('var(--centromere)', 'centromere'));
       parts.push(dot('var(--strand-plus)', 'forward-strand gene'), dot('var(--strand-minus)', 'reverse-strand gene'));
-      if (this.sample) parts.push(dot('var(--mark)', 'variant in this genome', true));
+      if (this.sample) parts.push(dot('var(--mark)', this.sample.sitesOnly ? 'variant in this file' : 'variant in this genome', true));
       if (this.reads) {
         const depth = (i: number) => `var(--depth-${i})`;
         parts.push(bin <= DEPTH_MAX_BIN

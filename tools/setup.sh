@@ -69,7 +69,8 @@ for build in $BUILDS; do
     *) echo "unknown build: $build (use GRCh38 or GRCh37)" >&2; exit 2 ;;
   esac
   echo "== $build: sources"
-  if [ "$REFRESH" = 1 ]; then rm -f "$DATA/src/$build/clinvar.vcf.gz"; fi
+  # The index goes with the file: an old index over a new file reads the wrong offsets.
+  if [ "$REFRESH" = 1 ]; then rm -f "$DATA/src/$build/clinvar.vcf.gz" "$DATA/src/$build/clinvar.vcf.gz.tbi"; fi
   tools/fetch_sources.sh "$DATA/src" "$build"
   echo "== $build: tiles"
   # shellcheck disable=SC2086

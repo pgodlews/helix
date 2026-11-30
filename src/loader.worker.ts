@@ -8,6 +8,7 @@
  * and the quoted-CSV layout used by MyHeritage and FamilyTreeDNA.
  */
 import { inflateSync } from 'fflate';
+import { NO_CALL, NO_COPY, ZYG_UNKNOWN, pairZygosity, zygosity } from './genotype';
 
 export type Format = 'vcf' | '23andme' | 'ancestry' | 'csv';
 
@@ -21,13 +22,15 @@ export interface Sniffed {
 export interface LocalChrom {
   name: string;
   pos: Uint32Array;
-  /** zygosity (1 het, 2 hom) | snv << 2 | (clinvar class + 1) << 3 */
+  /** zygosity (genotype.ts: 0 not stated, 1 het, 2 hom, 3 haploid) | snv << 2 | (clinvar class + 1) << 3 */
   flags: Uint8Array;
+  /** True if ClinVar could not be loaded for this chromosome: no match here means unknown. */
+  unmatched?: boolean;
   /** 0x80 | ref << 2 | alt for single-base changes, else 0 and the alleles are in `indels`. */
   allele: Uint8Array;
   stars: Uint8Array;
   indels: [number, string, string][];
-  /** Array files only: every genotyped site, with both alleles packed a1 << 3 | a2 (7 = no call). */
+  /** Array files only: every genotyped site, with both alleles packed a1 << 3 | a2 (NO_CALL, NO_COPY). */
   sitesPos?: Uint32Array;
   sitesGeno?: Uint8Array;
 }
@@ -39,6 +42,10 @@ export interface Parsed {
   sites: number;
   matched: number;
   skipped: number;
+  /** A VCF with no sample column: alleles listed, nobody's genotype. */
+  sitesOnly: boolean;
+  /** Chromosomes whose ClinVar index could not be loaded, so matches there are unknown. */
+  unmatched: string[];
 }
 
 export type ToWorker =
@@ -248,6 +255,8 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
   let lastReport = 0;
   let formatKey = '';
   let gtIndex = 0;
+  let siteRecords = 0;
+  let sampleRecords = 0;
 
   for await (const { batch, read } of lines(f)) {
     for (const line of batch) {
@@ -264,26 +273,27 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
         const pos = Number(c[1]) - 1;
         const ref = c[3].toUpperCase();
         if (c.length < 10) {
-          // Sites-only VCF: no genotype, so every listed allele counts as present.
-          for (const alt of alts) if (alt[0] !== '<' && alt !== '*') b.add(pos, ref, alt.toUpperCase(), 1);
+          // Sites-only VCF: alleles with no genotype. They are kept, but nothing is claimed
+          // about whether anyone carries them, or how many copies.
+          siteRecords++;
+          for (const alt of alts) if (alt[0] !== '<' && alt !== '*') b.add(pos, ref, alt.toUpperCase(), ZYG_UNKNOWN);
           continue;
         }
+        sampleRecords++;
         if (c[8] !== formatKey) {
           formatKey = c[8];
           gtIndex = formatKey.split(':').indexOf('GT');
         }
         if (gtIndex < 0) continue;
         const gt = gtIndex === 0 ? c[9].split(':', 1)[0] : c[9].split(':')[gtIndex];
-        if (!gt || gt[0] === '.') continue;
-        const called = gt.split(/[/|]/);
+        if (!gt) continue;
         for (let a = 1; a <= alts.length; a++) {
-          let n = 0;
-          for (const x of called) if (Number(x) === a) n++;
-          if (!n) continue;
+          // 1/. and ./1 say the same thing; a haploid 1 is one copy, not two.
+          const zyg = zygosity(gt, a);
+          if (zyg < 0) continue;
           const alt = alts[a - 1];
           if (alt[0] === '<' || alt === '*') continue;
-          // A haploid call (chrX in males, chrM) is shown as homozygous.
-          b.add(pos, ref, alt.toUpperCase(), n >= 2 || called.length === 1 ? 2 : 1);
+          b.add(pos, ref, alt.toUpperCase(), zyg);
         }
       } else {
         const c = (info.format === 'csv' ? line.replace(/"/g, '').split(',') : line.split('\t'));
@@ -291,9 +301,9 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
         const b = builders.get(chromName(c[1]));
         if (!b) { skipped++; continue; }
         const g = (c.length >= 5 ? c[3].trim() + c[4].trim() : c[3].trim()).toUpperCase();
-        const a1 = g[0] in BASE ? BASE[g[0]] : 7;
-        // A single letter is a haploid call: record it twice.
-        const a2 = g.length < 2 ? a1 : g[1] in BASE ? BASE[g[1]] : 7;
+        const a1 = g[0] in BASE ? BASE[g[0]] : NO_CALL;
+        // A single letter is a haploid call: one allele, no second copy.
+        const a2 = g.length < 2 ? (a1 === NO_CALL ? NO_CALL : NO_COPY) : g[1] in BASE ? BASE[g[1]] : NO_CALL;
         sites++;
         b.sitesPos.push(Number(c[2]) - 1);
         b.sitesGeno.push((a1 << 3) | a2);
@@ -311,6 +321,7 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
   let variants = 0;
   let matched = 0;
   let step = 0;
+  const unmatchedNames: string[] = [];
   for (const { name } of chroms) {
     ctx.postMessage({ type: 'progress', done: step++, total: chroms.length, stage: 'Matching ClinVar' });
     const b = builders.get(name)!;
@@ -319,6 +330,7 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
     let cmeta: Uint8Array = new Uint8Array(0);
     let csnv: Uint8Array = new Uint8Array(0);
     let ckeys: Uint32Array = new Uint32Array(0);
+    let unmatched = false;
     try {
       const [lite, keys] = await Promise.all([
         fetch(`${base}/clinvar/lite/${name}.bin`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject())),
@@ -330,7 +342,10 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
       csnv = new Uint8Array(lite, 4 + 5 * n, n);
       ckeys = new Uint32Array(keys, 0, n);
     } catch {
-      // No ClinVar tile for this chromosome: keep the variants, unclassified.
+      // ClinVar could not be loaded for this chromosome: keep the variants, and remember that
+      // "no match" here means "not checked", not "no record".
+      unmatched = true;
+      unmatchedNames.push(name);
     }
     const lower = (x: number) => {
       let lo = 0;
@@ -362,7 +377,7 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
         for (const a of [a1, a2]) {
           if (a > 3 || a === ref || seen.has(a)) continue;
           seen.add(a);
-          b.add(p, 'ACGT'[ref], 'ACGT'[a], a1 === a2 ? 2 : 1);
+          b.add(p, 'ACGT'[ref], 'ACGT'[a], pairZygosity(a1, a2));
         }
       }
     }
@@ -411,7 +426,7 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
       if (cls >= 0) matched++;
     }
     variants += n;
-    const chrom: LocalChrom = { name, pos, flags, allele, stars, indels };
+    const chrom: LocalChrom = { name, pos, flags, allele, stars, indels, unmatched };
     if (b.sitesPos.length) {
       chrom.sitesPos = Uint32Array.from(b.sitesPos);
       chrom.sitesGeno = Uint8Array.from(b.sitesGeno);
@@ -419,7 +434,10 @@ async function parse(f: File, info: Sniffed, base: string, chroms: { name: strin
     out.push(chrom);
     builders.delete(name);
   }
-  return { chroms: out, variants, sites, matched, skipped };
+  return {
+    chroms: out, variants, sites, matched, skipped, unmatched: unmatchedNames,
+    sitesOnly: info.format === 'vcf' && siteRecords > 0 && sampleRecords === 0,
+  };
 }
 
 ctx.onmessage = async (e) => {

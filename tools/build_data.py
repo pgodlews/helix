@@ -20,7 +20,7 @@ Layout written under OUT/<assembly>/ (all positions are 0-based):
   clinvar/detail/<chrom>/<mb>.json   full records for one megabase, columnar + dictionaries
   sample/<id>/hist.bin          uint16[bins] variants per 100 kb
   sample/<id>/lite/<chrom>.bin  uint32 n, uint32 pos[n], uint8 flags[n]
-                                flags = zygosity (1 het, 2 hom) | snv << 2 | (clinvar class + 1) << 3
+                                flags = zygosity (0 not stated, 1 het, 2 hom, 3 haploid) | snv << 2 | (clinvar class + 1) << 3
   sample/<id>/detail/<chrom>/<mb>.json
   sample/<id>/hits.json         the sample's variants that ClinVar classifies as anything
                                 other than benign / likely benign / uncertain
@@ -162,8 +162,9 @@ def dump(path: Path, obj) -> None:
 
 def read_sample(vcf: str, chrom: str):
     """One sample's non-reference alleles on a chromosome, multi-allelics split and trimmed."""
+    # pipefail, so that a failure of either command fails the build rather than leaving it short.
     cmd = f"bcftools view -r {chrom} {vcf} | bcftools norm -m-any -Ov 2>/dev/null"
-    proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, text=True, bufsize=1 << 20)
+    proc = subprocess.Popen(["bash", "-o", "pipefail", "-c", cmd], stdout=subprocess.PIPE, text=True, bufsize=1 << 20)
     out = {}
     for line in proc.stdout:
         if line[0] == "#":
@@ -172,14 +173,44 @@ def read_sample(vcf: str, chrom: str):
         ref, alt = f[3].upper(), f[4].upper()
         if alt in (".", "*") or "<" in alt:
             continue
-        gt = f[9].split(":", 1)[0]
-        n_alt = gt.count("1")
-        if n_alt == 0:
+        zyg = zygosity(f[9].split(":", 1)[0].strip())
+        if zyg < 0:
             continue
         pos, ref, alt = trim(int(f[1]) - 1, ref, alt)
-        out[(pos, ref, alt)] = 2 if n_alt >= 2 else 1
-    proc.wait()
+        out[(pos, ref, alt)] = zyg
+    check(proc, f"reading {chrom} from {vcf}")
     return out
+
+
+def zygosity(gt: str) -> int:
+    """Zygosity of allele 1 in a GT field, as src/genotype.ts: 0 not stated (1/.), 1 het, 2 hom,
+    3 haploid; -1 if the call does not include it."""
+    called = gt.replace("|", "/").split("/")
+    n = sum(1 for x in called if x == "1")
+    if not n:
+        return -1
+    if len(called) == 1:
+        return 3
+    if any(x in (".", "") for x in called):
+        return 0
+    return 2 if n == len(called) else 1
+
+
+def check(proc, what: str) -> None:
+    """Fail the build if a reader process failed: its output may have been cut short."""
+    code = proc.wait()
+    if proc.stdout:
+        proc.stdout.close()
+    if code != 0:
+        raise RuntimeError(f"{what} failed (exit status {code})")
+
+
+def index(vcf: Path) -> None:
+    """(Re)build a VCF's tabix index unless one newer than the file is already there."""
+    tbi = Path(str(vcf) + ".tbi")
+    if tbi.exists() and tbi.stat().st_mtime >= vcf.stat().st_mtime:
+        return
+    subprocess.run(["tabix", "-f", "-p", "vcf", str(vcf)], check=True)
 
 
 def build_chrom(args):
@@ -208,7 +239,7 @@ def build_chrom(args):
                      conditions(info.get("CLNDN", "")),
                      info.get("MC", "").split(",")[0].partition("|")[2].replace("_", " "),
                      info.get("RS", "").split("|")[0]))
-    proc.wait()
+    check(proc, f"reading {chrom} from {clinvar_vcf}")
     recs.sort(key=lambda r: (r[0], r[1], r[2]))
 
     counts = [0] * N_CLASS
@@ -347,8 +378,7 @@ def main() -> None:
     chroms = [c for c in CHROMS if c in lengths]
 
     clinvar = src / "clinvar.vcf.gz"
-    if not Path(str(clinvar) + ".tbi").exists():
-        subprocess.run(["tabix", "-f", "-p", "vcf", str(clinvar)], check=True)
+    index(clinvar)
     file_date = ""
     with gzip.open(clinvar, "rt") as f:
         for line in f:
@@ -360,8 +390,7 @@ def main() -> None:
     sample_vcf = None
     if a.sample:
         sample_vcf = src / f"{a.sample}.vcf.gz"
-        if not Path(str(sample_vcf) + ".tbi").exists():
-            subprocess.run(["tabix", "-f", "-p", "vcf", str(sample_vcf)], check=True)
+        index(sample_vcf)
 
     dump(out / "genes.json", read_genes(src / "ncbiRefSeqSelect.txt.gz", lengths))
     dump(out / "cytoband.json", read_bands(src / "cytoBand.txt.gz", lengths))
