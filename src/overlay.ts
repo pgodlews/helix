@@ -37,7 +37,9 @@ export class Overlay {
   private at(g: number, lift: number, out: { x: number; y: number }): boolean {
     const s = (g - this.view.center) / this.view.bpPerUnit;
     const limit = 9 / this.scene.modelScale;
-    if (Math.abs(s) > limit) return false;
+    // A hair of tolerance: a gene wider than the view is clipped to exactly this limit, and
+    // rounding then put its label in on one frame and out on the next.
+    if (Math.abs(s) > limit * 1.000001) return false;
     const a = this.scene.axis(s);
     return this.scene.project(a.x, lift * R, a.z, out);
   }
