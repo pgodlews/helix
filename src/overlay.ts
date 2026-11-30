@@ -113,6 +113,7 @@ export class Overlay {
       }
       return;
     }
+    const ticks: { x: number; label: string }[] = [];
     for (let ci = first.chrom.index; ci <= last.chrom.index; ci++) {
       const chrom = genome.chroms[ci];
       const from = Math.max(0, Math.ceil((g0 - chrom.offset) / step) * step);
@@ -121,14 +122,23 @@ export class Overlay {
         // Ticks sit on the 1-based coordinate people quote; a base's rung is centred half a base later.
         const g = chrom.offset + pos - (step === 1 ? 0.5 : 0);
         if (!this.at(g, 0, this.p)) continue;
-        const x = this.p.x;
-        ctx.beginPath();
-        ctx.moveTo(x, y - 5);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        const label = step >= 1e6 ? formatBp(pos) : formatPos(pos);
-        ctx.fillText(label, x, y + 13);
+        ticks.push({ x: this.p.x, label: step >= 1e6 ? formatBp(pos) : formatPos(pos) });
       }
+    }
+    // Towards the edges the strand turns away and the ticks crowd together. Place labels from
+    // the middle outwards and drop any that would run into one already placed.
+    const mid = this.width / 2;
+    ticks.sort((a, b) => Math.abs(a.x - mid) - Math.abs(b.x - mid));
+    const taken: [number, number][] = [];
+    for (const { x, label } of ticks) {
+      const half = ctx.measureText(label).width / 2 + 7;
+      if (taken.some(([a, b]) => x + half > a && x - half < b)) continue;
+      taken.push([x - half, x + half]);
+      ctx.beginPath();
+      ctx.moveTo(x, y - 5);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.fillText(label, x, y + 13);
     }
   }
 

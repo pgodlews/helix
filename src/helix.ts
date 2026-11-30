@@ -121,10 +121,25 @@ export interface DrawnRung {
 
 const AXIS_STEP = 0.05;
 const RING_TILT = 0.5;
+/** What the strand looks like in fast travel: one rung colour and one backbone colour. */
+const TRAVEL_RUNG: RGB = lin('#7f8fb8');
+const TRAVEL_STRAND: RGB = lin('#5a6ea8');
+function mix(from: RGB, to: RGB, t: number, out: RGB): RGB {
+  out[0] = from[0] + (to[0] - from[0]) * t;
+  out[1] = from[1] + (to[1] - from[1]) * t;
+  out[2] = from[2] + (to[2] - from[2]) * t;
+  return out;
+}
+/** Pins and rings are whole below this speed (strand units per second) and gone above the other. */
+const CALM_BELOW = 3;
+const CALM_GONE = 11;
+/** Fog density with the camera at its nearest. */
+const FOG = 0.034;
 
 export class HelixScene {
   readonly renderer: THREE.WebGPURenderer;
   readonly scene = new THREE.Scene();
+  private pull = 1;
   readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
   private pipeline!: THREE.RenderPipeline;
   private readonly group = new THREE.Group();
@@ -144,6 +159,13 @@ export class HelixScene {
 
   private phase = 0;
   private lastCenter = NaN;
+  private lastLog = NaN;
+  /** 1 while the view is still or moving slowly, falling to 0 in fast travel. */
+  private calm = 1;
+  private readonly tmpA: RGB = [0, 0, 0];
+  private readonly tmpB: RGB = [0, 0, 0];
+  private readonly tmpP: RGB = [0, 0, 0];
+  private readonly tmpM: RGB = [0, 0, 0];
   private dustShift = 0;
   private readonly motes: Float32Array;
   private width = 1;
@@ -212,7 +234,7 @@ export class HelixScene {
 
     const scene = this.scene;
     scene.background = new THREE.Color(BG);
-    scene.fog = new THREE.FogExp2(BG, 0.034);
+    scene.fog = new THREE.FogExp2(BG, FOG / this.pull);
     scene.add(this.group);
 
     scene.add(new THREE.HemisphereLight(0xc4d6ff, 0x070a14, 1.1));
@@ -264,6 +286,8 @@ export class HelixScene {
     this.view = view;
     this.factory = factory;
     this.lastCenter = NaN;
+    this.lastLog = NaN;
+    this.calm = 1;
     this.maxCount.clear();
     this.hover = null;
     this.marker = null;
@@ -279,7 +303,17 @@ export class HelixScene {
     const aspect = width / height;
     this.camera.aspect = aspect;
     // Narrow screens pull the camera back so the flat stretch of helix still fits.
-    const pull = aspect < 1.5 ? 1.5 / aspect : 1;
+    this.setPull(aspect < 1.5 ? 1.5 / aspect : 1);
+  }
+
+  /**
+   * Move the camera back by a factor. The fog thins by the same factor, so the strand is as
+   * bright from further away; without that a portrait screen showed it in the dark.
+   */
+  setPull(pull: number): void {
+    this.pull = pull;
+    const fog = this.scene.fog;
+    if (fog instanceof THREE.FogExp2) fog.density = FOG / pull;
     this.camera.position.set(0, 3.1 * pull, 14.4 * pull);
     this.camera.lookAt(0, -0.25, -2.2);
     this.camera.updateProjectionMatrix();
@@ -383,6 +417,20 @@ export class HelixScene {
     this.pickInfo[o + 3] = cls; this.pickInfo[o + 4] = count;
   }
 
+  /** The largest pin count among the rungs of one level that are in view. */
+  private peakCount(bin: number, gMin: number, gMax: number): number {
+    let peak = 1;
+    for (const chrom of this.genome.chroms) {
+      if (chrom.offset + chrom.length < gMin || chrom.offset > gMax) continue;
+      const i0 = Math.max(0, Math.floor((gMin - chrom.offset) / bin));
+      const i1 = Math.min(Math.ceil(chrom.length / bin) - 1, Math.floor((gMax - chrom.offset) / bin));
+      for (let i = i0; i <= i1; i++) {
+        for (const pin of this.factory!.get(bin, chrom, i).pins) if (pin.count > peak) peak = pin.count;
+      }
+    }
+    return peak;
+  }
+
   frame(dt: number, time: number): void {
     const view = this.view;
     const bpu = view.bpPerUnit;
@@ -397,8 +445,21 @@ export class HelixScene {
       const dPhase = (2 * Math.PI * ds) / PITCH;
       this.phase += Math.max(-0.55, Math.min(0.55, dPhase));
       this.dustShift += Math.max(-1.5, Math.min(1.5, ds * k * 0.5));
+      // Pins and rings are small bright points. In fast travel a different set is on screen
+      // every frame, which flickers, so they fade out with speed and return as the view
+      // slows. Speed is in strand units per second; zooming counts by how fast it moves the
+      // ends of the view.
+      if (dt > 0) {
+        const speed = (Math.abs(ds) + Math.abs(view.logSpan - this.lastLog) * 8) / dt;
+        const quiet = 1 - Math.min(1, Math.max(0, (speed - CALM_BELOW) / (CALM_GONE - CALM_BELOW)));
+        const target = quiet * quiet * (3 - 2 * quiet);
+        // Quick to hide, slower to return, and never in one step.
+        this.calm += (target - this.calm) * Math.min(1, dt * (target < this.calm ? 9 : 3.5));
+      }
     }
     this.lastCenter = view.center;
+    this.lastLog = view.logSpan;
+    const calm = this.calm;
     this.phase += dt * 0.16;
     this.phase %= Math.PI * 2;
 
@@ -420,11 +481,16 @@ export class HelixScene {
       const rr = Math.min(0.085, spacing * 0.3) * weight;
       const br = Math.min(0.17, spacing * 0.52) * weight;
       const lr = br * 0.62;
-      const maxCount = this.maxCount.get(bin) ?? 1;
-      let seen = 1;
       const labelLevel = level === levels[0];
       const gMin = view.center - sMax * bpu;
       const gMax = view.center + sMax * bpu;
+      // Pins are sized against the largest count on screen. That is measured for this frame
+      // before anything is drawn, and then followed gradually, so pins never change size in
+      // one step: a sudden swell of every pin at once reads as a flash through the bloom.
+      const peak = this.peakCount(bin, gMin, gMax);
+      const before = this.maxCount.get(bin);
+      const maxCount = before === undefined || before <= 1 ? peak : before + (peak - before) * Math.min(1, dt * 3);
+      this.maxCount.set(bin, maxCount);
 
       for (const chrom of this.genome.chroms) {
         if (chrom.offset + chrom.length < gMin || chrom.offset > gMax) continue;
@@ -454,13 +520,19 @@ export class HelixScene {
           const rung = this.factory.get(bin, chrom, i);
           const e = edge;
 
-          rungs.segment(ax, ay, az, mx, my, mz, rr * e, rung.a);
-          rungs.segment(bx, by, bz, mx, my, mz, rr * e, rung.b);
-          beads.ball(ax, ay, az, br * e, rung.strandPlus);
-          beads.ball(bx, by, bz, br * e, rung.strandMinus);
+          // In fast travel the colours go the same way as the pins: toward one plain strand,
+          // so nothing on screen changes colour from frame to frame.
+          const ca = calm < 1 ? mix(TRAVEL_RUNG, rung.a, calm, this.tmpA) : rung.a;
+          const cb = calm < 1 ? mix(TRAVEL_RUNG, rung.b, calm, this.tmpB) : rung.b;
+          const sp = calm < 1 ? mix(TRAVEL_STRAND, rung.strandPlus, calm, this.tmpP) : rung.strandPlus;
+          const sm = calm < 1 ? mix(TRAVEL_STRAND, rung.strandMinus, calm, this.tmpM) : rung.strandMinus;
+          rungs.segment(ax, ay, az, mx, my, mz, rr * e, ca);
+          rungs.segment(bx, by, bz, mx, my, mz, rr * e, cb);
+          beads.ball(ax, ay, az, br * e, sp);
+          beads.ball(bx, by, bz, br * e, sm);
           if (hasPrev) {
-            links.segment(pax, pay, paz, ax, ay, az, lr * e, rung.strandPlus);
-            links.segment(pbx, pby, pbz, bx, by, bz, lr * e, rung.strandMinus);
+            links.segment(pax, pay, paz, ax, ay, az, lr * e, sp);
+            links.segment(pbx, pby, pbz, bx, by, bz, lr * e, sm);
           }
           pax = ax; pay = ay; paz = az; pbx = bx; pby = by; pbz = bz;
           hasPrev = true;
@@ -468,29 +540,29 @@ export class HelixScene {
           // ClinVar pins: lollipops standing off the backbone, most serious nearest.
           for (let j = 0; j < rung.pins.length; j++) {
             const pin = rung.pins[j];
-            if (pin.count > seen) seen = pin.count;
-            const t = Math.sqrt(pin.count / Math.max(maxCount, 1));
+            const t = Math.min(1, Math.sqrt(pin.count / Math.max(maxCount, 1)));
             const side = j & 1;
             const ox = side ? bx : ax, oy = side ? by : ay, oz = side ? bz : az;
             const reach = 1 + (0.38 + (j >> 1) * 0.32) / R;
             const px = cx + (ox - cx) * reach, py = oy * reach, pz = cz + (oz - cz) * reach;
-            const radius = (0.045 + 0.14 * t) * (0.5 + 0.5 * tight) * weight * e;
+            if (calm < 0.02) break;
+            const radius = (0.045 + 0.14 * t) * (0.5 + 0.5 * tight) * weight * e * calm;
             const info = CLASSES[pin.cls];
-            stems.segment(ox, oy, oz, px, py, pz, 0.011 * weight * e, STEM, 0.32);
+            stems.segment(ox, oy, oz, px, py, pz, 0.011 * weight * e * calm, STEM, 0.32);
             orbs.ball(px, py, pz, radius, info.rgb, 1.1 + 0.5 * t);
-            if (weight > 0.5) this.addPick(px, py, pz, chrom.index, bin, i, pin.cls, pin.count);
+            if (weight > 0.5 && calm > 0.5) this.addPick(px, py, pz, chrom.index, bin, i, pin.cls, pin.count);
           }
 
           // The loaded genome: a ring around the helix wherever it differs from the reference.
-          if (rung.sample > 0) {
+          if (rung.sample > 0 && calm >= 0.02) {
             if (rung.notable) {
               const col = CLASSES[rung.sampleClass].rgb;
-              rings.ring(cx, 0, cz, rtx, rtz, (1.42 + 0.1 * pulse) * weight * e, col, 2.2);
-              rings.ring(cx, 0, cz, rtx, rtz, (1.66 + 0.16 * pulse) * weight * e, col, 0.9);
+              rings.ring(cx, 0, cz, rtx, rtz, (1.42 + 0.1 * pulse) * weight * e * calm, col, 2.2);
+              rings.ring(cx, 0, cz, rtx, rtz, (1.66 + 0.16 * pulse) * weight * e * calm, col, 0.9);
               if (weight > 0.5) this.addPick(cx, 1.5, cz, chrom.index, bin, i, -1, rung.sample);
             } else if (bin <= RING_MAX_BIN) {
               const col = rung.sampleClass >= 0 ? CLASSES[rung.sampleClass].rgb : WHITE;
-              rings.ring(cx, 0, cz, rtx, rtz, 1.3 * weight * e, col, rung.sampleClass >= 0 ? 1.3 : 0.75);
+              rings.ring(cx, 0, cz, rtx, rtz, 1.3 * weight * e * calm, col, rung.sampleClass >= 0 ? 1.3 : 0.75);
               if (weight > 0.5) this.addPick(cx, 1.3, cz, chrom.index, bin, i, -1, rung.sample);
             }
           }
@@ -509,7 +581,6 @@ export class HelixScene {
           }
         }
       }
-      this.maxCount.set(bin, seen);
     }
 
     // Marker for the selected variant: a bright collar that stays put on the genome.
